@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PREFIX = "/webman/3rdparty/inventaire-lego/"
@@ -23,6 +24,7 @@ defs["SYNO.SDS.InventaireLego.AppWindow"].constructor.call({callParent:function(
 
 class Dsm(BaseHTTPRequestHandler):
     package = ""
+    feeds = []
 
     def log_message(self, *args):
         pass
@@ -45,6 +47,8 @@ class Dsm(BaseHTTPRequestHandler):
         if url.path == "/webman/login.cgi":
             return self.reply(json.dumps({"SynoToken": "jeton"} if self.signed_in() else {}).encode())
         if url.path == "/webapi/entry.cgi":
+            if self.command == "POST":
+                return self.package_center()
             good = self.signed_in() and "SynoToken=jeton" in url.query
             return self.reply(json.dumps({"success": True, "data": {"Session": {"user": "hillman"} if good else {}}}).encode())
         if url.path == PREFIX + "api.cgi":
@@ -56,6 +60,19 @@ class Dsm(BaseHTTPRequestHandler):
         kind = {"html": "text/html", "js": "text/javascript", "css": "text/css"}.get(name.rsplit(".", 1)[-1], "application/octet-stream")
         with open(path, "rb") as handle:
             self.reply(handle.read(), kind)
+
+    def package_center(self):
+        """Centre de paquets : la source n'est lue qu'une fois ajoutée."""
+        form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode()))
+        data = {}
+        if form["method"] == "add":
+            Dsm.feeds.append(json.loads(json.loads(form["list"])))
+        elif form["api"].endswith("Feed"):
+            data = {"items": Dsm.feeds}
+        elif Dsm.feeds:
+            with urllib.request.urlopen(urllib.request.Request(Dsm.feeds[0]["feed"], data=b"x=1")) as answer:
+                data = json.loads(answer.read())
+        self.reply(json.dumps({"success": self.headers.get("X-SYNO-TOKEN") == "jeton", "data": data}).encode())
 
     def cgi(self, query):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))

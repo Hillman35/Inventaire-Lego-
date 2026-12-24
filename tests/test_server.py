@@ -1,9 +1,11 @@
 """python3 -m unittest discover tests"""
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -21,11 +23,15 @@ class AppTest(unittest.TestCase):
         self.fake = fakes.start()
         base = "http://127.0.0.1:%d" % self.fake.server_port
         server.CATALOG_URL, server.UPC_URL, server.OPF_URL = base + "/cat", base + "/upc", base + "/opf"
+        server.sources.OPF_SEARCH, server.sources.BRICKSET = base + "/opfs", base + "/bs"
+        fakes.Fake.limit, fakes.Fake.asked = False, []
+        self.base = base
         self.tmp = tempfile.TemporaryDirectory()
         store = server.Store(os.path.join(self.tmp.name, "t.db"))
         self.catalog = server.Catalog(store)
         self.catalog._refresh()
         server.Handler.api = server.Api(store, self.catalog, {})
+        server.Handler.api.updates.base = base + "/rien/"
         self.http = server.Server(("127.0.0.1", 0), server.Handler)
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
         self.cookie = ""
@@ -154,6 +160,78 @@ class AppTest(unittest.TestCase):
         for _ in range(5):
             self.call("POST", "api/login", {"code": "faux"}, 403)
         self.call("POST", "api/login", {"code": "briques"}, 429)
+
+    def scan_of(self, name):
+        self.call("POST", "api/sources/scan", {"source": name})
+        for _ in range(200):
+            state = self.call("GET", "api/sources")
+            if not state["running"] and not state["catalog"]["running"]:
+                return state
+            time.sleep(.02)
+        self.fail("scan trop long")
+
+    def known(self, code):
+        fakes.Fake.down = True
+        sets = self.call("POST", "api/scan", {"code": code})["sets"]
+        fakes.Fake.down = False
+        return [s["set_num"] for s in sets]
+
+    def test_sources(self):
+        lea = self.profile("Léa")
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "10294-1", "delta": 1, "code": "0673419280000"})
+        state = self.scan_of("opf")
+        self.assertEqual((state["sources"]["opf"]["count"], state["mine"]), (1, 1))
+        self.assertEqual((self.known("5702014800001"), self.known("5702014800002")), (["42083-1"], []))
+        self.assertEqual(self.known("0673419280000"), ["10294-1"])      # la main l'emporte
+        self.assertIn("clé", self.scan_of("brickset")["sources"]["brickset"]["error"])
+        self.call("PUT", "api/sources/brickset-key", {"key": "fausse"}, 400)
+        self.assertFalse(self.call("GET", "api/sources")["brickset_key"])
+
+        # Limite atteinte au premier essai, puis reprise.
+        fakes.Fake.limit = True
+        self.call("PUT", "api/sources/brickset-key", {"key": "bonne-cle"})
+        time.sleep(.3)
+        self.assertIn("Limite", self.call("GET", "api/sources")["sources"]["brickset"]["error"])
+        fakes.Fake.limit = False
+        state = self.scan_of("brickset")
+        self.assertEqual((state["sources"]["brickset"]["count"], state["sources"]["brickset"]["error"]), (4, ""))
+        self.assertNotIn("bonne-cle", json.dumps(state))
+        self.assertEqual((self.known("673419267496"), self.known("5702016110388")), (["75192-1"], ["71043-1"]))
+        years = ",".join(a["year"] for a in fakes.Fake.asked[1:]).split(",")
+        self.assertEqual({int(y) for y in years}, set(range(1985, 2022)))
+        fakes.Fake.asked = []
+        self.scan_of("brickset")
+        self.assertEqual(["updatedSince" in a for a in fakes.Fake.asked], [True] * len(fakes.Fake.asked))
+
+    def test_scan_by_name(self):
+        rows, sure = self.names("LEGO Hogwarts Castle")
+        self.assertEqual((rows, sure), (["71043-1"], False))
+
+    def names(self, title):
+        with server.Handler.api.store.connect() as db:
+            rows, sure = server.rank_sets(db, [title])
+            return [r["set_num"] for r in rows], sure
+
+    def test_updates(self):
+        updates = server.Handler.api.updates
+        updates.base = self.base + "/maj/"
+        view = self.call("GET", "api/update?force=1")
+        self.assertEqual((view["available"], view["latest"]), (True, "9.0.0-0099"))
+        self.assertEqual(self.call("GET", "api/state")["update"], "9.0.0-0099")
+        for method, body in (("GET", None), ("POST", {"x": 1})):
+            package = self.call(method, "paquets", body, headers={})["packages"][0]
+            self.assertEqual((package["package"], package["version"]), ("inventaire-lego", "9.0.0-0099"))
+        updates.installed = "9.0.0-0099"
+        self.assertFalse(self.call("GET", "api/update")["available"])
+
+    def test_upgrade_from_1_0(self):
+        path = os.path.join(self.tmp.name, "old.db")
+        db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE barcodes(code TEXT PRIMARY KEY, set_num TEXT NOT NULL, created_at INTEGER NOT NULL);"
+                         "INSERT INTO barcodes VALUES('1','75192-1',0);")
+        db.close()
+        with server.Store(path).connect() as db:
+            self.assertEqual(db.execute("SELECT source FROM barcodes").fetchone()[0], "moi")
 
     def test_dsm_session(self):
         fake = fake_dsm.ThreadingHTTPServer(("127.0.0.1", 0), fake_dsm.Dsm)

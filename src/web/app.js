@@ -71,7 +71,7 @@ async function api(method, path, body) {
 }
 /** Exécute une action et affiche l'erreur éventuelle. */
 const attempt = async (fn) => { try { return await fn(); } catch (e) { toast(e.message); } };
-const refresh = async () => { app = await api("GET", "state"); };
+const refresh = async () => { app = await api("GET", "state"); $("dot").hidden = !app.update; };
 const params = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== "" && v != null)).toString();
 
 function tint(hex) {
@@ -195,7 +195,7 @@ function catalogNotice() {
   return h("div", { class: "panel warn stack" },
     h("p", {}, c.running ? "Le catalogue LEGO se télécharge. Il sera prêt dans une minute environ."
       : c.error || "Le catalogue LEGO n'est pas encore téléchargé."),
-    c.running ? null : h("button", { class: "btn", onclick: () => attempt(async () => { await api("POST", "catalog/refresh"); await refresh(); route(); }) }, "Télécharger le catalogue"));
+    c.running ? null : h("button", { class: "btn", onclick: () => attempt(async () => { await api("POST", "sources/scan", { source: "rebrickable" }); await refresh(); route(); }) }, "Télécharger le catalogue"));
 }
 async function viewInventory(id) {
   const f = { profile: savedProfile(), q: "", theme: "", sort: memo.get("sort") || "recent" };
@@ -212,12 +212,12 @@ async function viewInventory(id) {
       const filtered = f.q || f.theme;
       list.replaceChildren(sets.length ? h("div", { class: "grid" }, sets.map((s) => setCard(s, load)))
         : h("div", { class: "panel empty" }, h("h2", {}, filtered ? "Aucun set ne correspond à ce filtre" : "Aucun set ici pour l'instant"),
-          filtered ? null : h("a", { class: "btn", href: "#/scanner" }, "Scanner une première boîte")));
+          filtered ? null : h("a", { class: "btn", href: "#/scanner" }, "Scanner une première boîte"), filtered ? null : h("button", { class: "btn plain", onclick: addSheet }, "Taper un numéro")));
     });
   }
   const themes = await themeSelect("", (v) => { f.theme = v; load(); });
   if (id !== view) return;
-  main.replaceChildren(...[h("h1", {}, "Mon inventaire"), catalogNotice(),
+  main.replaceChildren(...[h("div", { class: "head" }, h("h1", {}, "Mon inventaire"), h("button", { class: "btn", onclick: addSheet }, "Ajouter un set")), catalogNotice(),
     profileChips(f.profile, (p) => { f.profile = p; memo.set("profile", p); load(); }, "Tout le monde"), stats,
     h("div", { class: "row" }, h("input", { class: "grow", type: "search", placeholder: "Nom ou numéro", "aria-label": "Chercher dans l'inventaire", oninput: debounce((e) => { f.q = e.target.value.trim(); load(); }, 250) }),
       themes, h("select", { "aria-label": "Tri", onchange: (e) => { f.sort = e.target.value; memo.set("sort", f.sort); load(); } },
@@ -476,7 +476,25 @@ async function findSet(q, scan) {
   showSheet([h("h1", {}, r.sets.length ? "Choisis le set" : "Aucun set trouvé"), ...hitList(r.sets.slice(0, 20), scan), r.sets.length ? null : customForm(q, scan)].filter(Boolean));
 }
 
-/* ---------- profils et réglages ---------- */
+/** Ajout à la main : le set apparaît pendant la frappe, puis on choisit à qui il est. */
+function addSheet() {
+  const scan = { after: route };
+  const found = h("div", { class: "stack" });
+  let latest = 0;
+  const look = async () => {
+    const q = input.value.trim(), turn = ++latest;
+    if (q.length < 3) return found.replaceChildren();
+    const { sets } = await api("GET", "catalog?" + params({ q }));
+    if (turn === latest) found.replaceChildren(...(sets.length ? hitList(sets.slice(0, 6), scan) : [customForm(q, scan)]));
+  };
+  const input = h("input", { type: "search", required: true, placeholder: "Ex. 75192", autocomplete: "off", enterkeyhint: "search", oninput: debounce(() => attempt(look), 250) });
+  showSheet([h("h1", {}, "Ajouter un set"),
+    h("form", { class: "stack", onsubmit: (e) => { e.preventDefault(); latest++; attempt(() => findSet(input.value.trim(), scan)); } },
+      h("label", {}, "Numéro imprimé sur la boîte, ou nom en anglais", input), h("button", { class: "btn" }, "Chercher")), found]);
+  input.focus();
+}
+
+/* ---------- réglages ---------- */
 function profileForm(profile) {
   const used = app.profiles.map((p) => p.color.toUpperCase());
   const name = h("input", { required: true, maxlength: 30, value: profile ? profile.name : "", autocomplete: "off" });
@@ -495,8 +513,102 @@ function editProfile(p) {
     h("button", { class: "btn danger", onclick: () => attempt(async () => { await api("DELETE", `profiles/${p.id}`); sheet.close(); await refresh(); route(); toast("Profil supprimé"); }) }, "Supprimer définitivement"));
   showSheet([h("h1", {}, p.name), profileForm(p), h("button", { class: "btn plain", onclick: (e) => { e.target.hidden = true; confirm.hidden = false; } }, "Supprimer ce profil"), confirm]);
 }
-async function viewSettings(id) {
-  const c = app.catalog;
+const TABS = { profils: ["Profils", tabProfiles], bases: ["Bases LEGO", tabSources], application: ["Mise à jour", tabUpdate], sauvegarde: ["Sauvegarde et accès", tabBackup] };
+async function viewSettings(id, tab) {
+  if (!TABS[tab] || !app.profiles.length) tab = "profils";
+  const body = h("div", { class: "stack" });
+  main.replaceChildren(h("h1", {}, app.profiles.length ? "Réglages" : "Bienvenue"), ...(app.profiles.length
+    ? [h("nav", { class: "tabs", "aria-label": "Réglages" }, Object.entries(TABS).map(([k, [label]]) =>
+      h("a", { href: "#/reglages/" + k, "aria-current": k === tab ? "page" : null }, label + (k === "application" && app.update ? " •" : ""))))] : []), body);
+  const current = main.querySelector(".tabs [aria-current]");
+  if (current) current.scrollIntoView({ block: "nearest", inline: "center" });
+  await TABS[tab][1](id, body);
+}
+async function tabProfiles(id, body) {
+  body.replaceChildren(h("section", { class: "panel stack" },
+    app.profiles.length ? app.profiles.map((p) => h("div", { class: "owner" }, brick(p.name, p.color, { onclick: () => editProfile(p), "aria-label": `Modifier ${p.name}` }), h("span", { class: "muted small num" }, plural(p.sets, "set", "sets"))))
+      : h("p", {}, "Crée un profil par personne. Chacun aura son propre inventaire."),
+    app.profiles.length ? h("p", { class: "small muted" }, "Touche un nom pour le renommer, changer sa couleur ou le supprimer.") : null),
+  h("section", { class: "panel stack" }, h("h2", {}, app.profiles.length ? "Nouveau profil" : "Premier profil"), profileForm()));
+}
+async function tabSources(id, body) {
+  const s = await api("GET", "sources");
+  if (id !== view) return;
+  const c = s.catalog, scanning = c.running || Boolean(s.running);
+  const scan = (source) => attempt(async () => { await api("POST", "sources/scan", { source }); await tabSources(id, body); });
+  const card = (name, role, running, count, at, error, ...more) => h("section", { class: "panel stack" },
+    h("div", { class: "head" }, h("h2", {}, name), h("span", { class: "state num" }, running ? "Scan en cours…" : count)),
+    h("p", { class: "small muted" }, role), at ? h("p", { class: "small" }, `Dernière lecture : ${dateOf(at)}`) : null,
+    error ? h("p", { class: "err" }, error) : null, ...more);
+  const button = (source) => h("div", {}, h("button", { class: "btn plain", disabled: scanning, onclick: () => scan(source) }, "Scanner cette base"));
+  const key = h("input", { required: true, maxlength: 100, autocomplete: "off", spellcheck: "false" });
+  const saveKey = (value, message) => attempt(async () => { await api("PUT", "sources/brickset-key", { key: value }); toast(message); await tabSources(id, body); });
+  const b = s.sources.brickset, o = s.sources.opf, codes = (n) => plural(n, "code-barres", "codes-barres");
+  body.replaceChildren(
+    h("div", { class: "head" }, h("p", { class: "muted" }, "Lecture automatique chaque semaine."),
+      h("button", { class: "btn", disabled: scanning, onclick: () => scan("all") }, scanning ? "Scan en cours…" : "Scanner toutes les bases")),
+    card("Rebrickable", "Tous les sets : numéro, nom, thème, année, pièces et photo. LEGO ne publie pas de base ouverte, celle-ci est tenue par des passionnés.",
+      c.running, plural(c.count, "set", "sets"), c.updated_at, c.error, button("rebrickable")),
+    card("Brickset", "Codes-barres des boîtes, copiés sur le NAS pour reconnaître les scans. Il faut une clé gratuite.",
+      s.running === "brickset", s.brickset_key ? codes(b.count) : "Clé à ajouter", b.at, b.error,
+      s.brickset_key ? h("div", { class: "row" }, button("brickset"), h("button", { class: "btn plain", onclick: () => saveKey("", "Clé retirée") }, "Retirer la clé"))
+        : h("form", { class: "row", style: { "align-items": "end" }, onsubmit: (e) => { e.preventDefault(); saveKey(key.value.trim(), "Clé acceptée, le scan commence"); } },
+          h("label", { class: "grow" }, "Clé Brickset", key), h("button", { class: "btn plain" }, "Enregistrer")),
+      s.brickset_key ? null : h("a", { class: "small", href: "https://brickset.com/tools/webservices/requestkey", target: "_blank", rel: "noopener" }, "Demander une clé sur Brickset")),
+    card("Open Products Facts", "Petite base collaborative de codes-barres.", s.running === "opf", codes(o.count), o.at, o.error, button("opf")),
+    card("UPCitemdb", "Interrogée en ligne quand un code scanné n'est dans aucune autre base. Le nombre de recherches gratuites par jour est limité.",
+      false, "En ligne", 0, s.upc.error),
+    card("Tes associations", "Codes reliés à un set quand tu l'as ajouté. Ils passent avant les autres bases.", false, codes(s.mine), 0, ""));
+  if (scanning) setTimeout(() => {
+    if (id === view && !(document.activeElement === key && key.value)) attempt(async () => { await refresh(); if (id === view) await tabSources(id, body); });
+  }, 2500);
+}
+
+/* DSM garde longtemps ce que ses sources de paquets ont répondu. Ces appels, faits avec la session DSM de la
+   personne, ajoutent notre source si elle manque et la font relire. L'installation se valide dans DSM. */
+const FEED = "http://127.0.0.1:8380/paquets";
+async function dsm(name, method, version, fields = {}) {
+  const body = new URLSearchParams({ api: name, method, version });
+  for (const [k, v] of Object.entries(fields)) body.set(k, JSON.stringify(v));
+  const res = await (await fetch("/webapi/entry.cgi", { method: "POST", body, headers: { "X-SYNO-TOKEN": synoToken } })).json();
+  if (!res.success) throw new Error(`DSM a refusé la demande (${name}, code ${res.error && res.error.code}). Il faut un compte administrateur.`);
+  return res.data || {};
+}
+async function offerUpdate(button, said, latest) {
+  button.disabled = true;
+  said.textContent = "Le Centre de paquets relit ses sources…";
+  try {
+    await findToken();
+    const feeds = (await dsm("SYNO.Core.Package.Feed", "list", 1)).items || [];
+    if (!feeds.some((f) => String(f.feed).replace(/\/+$/, "") === FEED)) {
+      await dsm("SYNO.Core.Package.Feed", "add", 1, { list: JSON.stringify({ name: "Inventaire LEGO", feed: FEED }) });
+    }
+    const answer = await dsm("SYNO.Core.Package.Server", "list", 2, { blforcereload: true, blloadothers: true });
+    const mine = (answer.packages || []).find((p) => (p.id || p.package) === "inventaire-lego");
+    said.textContent = mine && mine.version === latest
+      ? `Le Centre de paquets propose la version ${latest}. Ferme-le, rouvre-le, puis clique sur « Mettre à jour ».`
+      : "Le Centre de paquets a relu ses sources. Ferme-le puis rouvre-le pour voir si la mise à jour est proposée.";
+  } catch (e) { said.textContent = e.message; }
+  button.disabled = false;
+}
+async function tabUpdate(id, body, force) {
+  body.replaceChildren(h("p", { class: "muted" }, "Recherche de la dernière version…"));
+  const u = await api("GET", "update" + (force === true ? "?force=1" : ""));
+  if (id !== view) return;
+  const said = h("p", { role: "status" });
+  body.replaceChildren(h("section", { class: "panel stack" },
+    h("div", { class: "head" }, h("h2", {}, u.available ? `Version ${u.latest} disponible` : u.error ? "Vérification impossible" : "L'application est à jour"),
+      h("span", { class: "state num" }, `Installée : ${u.installed}`)),
+    u.error ? h("p", { class: "err" }, u.error) : null,
+    u.available && u.changelog ? h("p", {}, u.changelog) : null,
+    u.available ? (DSM ? [h("div", {}, h("button", { class: "btn", onclick: (e) => offerUpdate(e.target, said, u.latest) }, "Proposer dans le Centre de paquets")), said]
+      : h("p", {}, "Ouvre l'application depuis DSM pour l'installer par le Centre de paquets. Sinon, télécharge le paquet et choisis « Installation manuelle ».")) : null,
+    h("div", { class: "row" }, h("button", { class: "btn plain", onclick: () => attempt(() => tabUpdate(id, body, true)) }, "Vérifier maintenant"),
+      u.available ? h("a", { class: "btn plain", href: u.link, target: "_blank", rel: "noopener" }, "Télécharger le paquet") : null),
+    h("p", { class: "small muted" }, "Les versions viennent de ton dépôt GitHub. Ton inventaire est conservé.")),
+  h("p", { class: "small muted" }, "Application personnelle, sans lien avec le groupe LEGO."));
+}
+async function tabBackup(id, body) {
   const file = h("input", { type: "file", accept: ".csv,text/csv", "aria-label": "Importer un fichier CSV", onchange: (e) => {
     const f = e.target.files[0]; e.target.value = "";
     if (f) attempt(async () => {
@@ -507,32 +619,21 @@ async function viewSettings(id) {
   } });
   const code = h("input", { type: "password", minlength: 6, maxlength: 100, required: true, autocomplete: "new-password" });
   const setCode = (value, message) => attempt(async () => { await api("PUT", "access-code", { code: value }); await refresh(); route(); toast(message); });
-  main.replaceChildren(h("h1", {}, app.profiles.length ? "Profils" : "Bienvenue"),
-    h("section", { class: "panel stack" },
-      app.profiles.length ? app.profiles.map((p) => h("div", { class: "owner" }, brick(p.name, p.color, { onclick: () => editProfile(p), "aria-label": `Modifier ${p.name}` }), h("span", { class: "muted small num" }, plural(p.sets, "set", "sets"))))
-        : h("p", {}, "Crée un profil par personne. Chacun aura son propre inventaire."),
-      h("h2", {}, app.profiles.length ? "Nouveau profil" : "Premier profil"), profileForm()),
-    h("section", { class: "panel stack" }, h("h2", {}, "Catalogue LEGO"),
-      h("p", {}, c.running ? "Mise à jour en cours…" : c.count ? `${plural(c.count, "set", "sets")}, mis à jour le ${dateOf(c.updated_at)}.` : "Pas encore téléchargé."),
-      c.error ? h("p", { class: "err" }, c.error) : null,
-      h("p", { class: "small muted" }, "Source : Rebrickable, une base tenue par des passionnés. LEGO ne publie pas de base ouverte. Mise à jour automatique chaque semaine."),
-      h("div", {}, h("button", { class: "btn plain", disabled: c.running, onclick: () => attempt(async () => { await api("POST", "catalog/refresh"); await refresh(); route(); }) }, "Mettre à jour maintenant"))),
-    h("section", { class: "panel stack" }, h("h2", {}, "Sauvegarde"), h("p", { class: "muted small" }, "Le fichier CSV s'ouvre dans Excel et peut être réimporté ici."),
-      h("div", { class: "row" }, h("a", { class: "btn plain", href: link("export.csv"), download: "inventaire-lego.csv" }, "Exporter l'inventaire"), h("label", { class: "btn plain file" }, "Importer un CSV", file))),
-    h("section", { class: "panel stack" }, h("h2", {}, "Code d'accès"),
-      h("p", { class: "muted small" }, DSM ? "Ici, la connexion à DSM protège déjà l'inventaire. Le code protège en plus l'adresse directe du NAS sur ton réseau." : app.has_code ? "Un code est demandé sur chaque nouvel appareil." : "Sans code, toute personne connectée à ton réseau peut ouvrir l'application. Un code est indispensable si tu la rends accessible depuis Internet."),
-      h("form", { class: "row", style: { "align-items": "end" }, onsubmit: (e) => { e.preventDefault(); setCode(code.value, "Code enregistré"); } },
-        h("label", { class: "grow" }, app.has_code ? "Nouveau code" : "Code (6 caractères minimum)", code), h("button", { class: "btn plain" }, "Enregistrer")),
-      app.has_code ? h("div", {}, h("button", { class: "btn danger", onclick: () => setCode("", "Code retiré") }, "Retirer le code")) : null),
-    h("p", { class: "small muted" }, `Version ${app.version}. Application personnelle, sans lien avec le groupe LEGO.`));
-  if (c.running) setTimeout(() => { if (id === view && !main.contains(document.activeElement)) attempt(async () => { await refresh(); if (id === view) route(); }); }, 3000);
+  body.replaceChildren(h("section", { class: "panel stack" }, h("h2", {}, "Sauvegarde"), h("p", { class: "muted small" }, "Le fichier CSV s'ouvre dans Excel et peut être réimporté ici."),
+    h("div", { class: "row" }, h("a", { class: "btn plain", href: link("export.csv"), download: "inventaire-lego.csv" }, "Exporter l'inventaire"), h("label", { class: "btn plain file" }, "Importer un CSV", file))),
+  h("section", { class: "panel stack" }, h("h2", {}, "Code d'accès"),
+    h("p", { class: "muted small" }, DSM ? "Ici, la connexion à DSM protège déjà l'inventaire. Le code protège en plus l'adresse directe du NAS sur ton réseau."
+      : app.has_code ? "Un code est demandé sur chaque nouvel appareil." : "Sans code, toute personne connectée à ton réseau peut ouvrir l'application par l'adresse directe du NAS."),
+    h("form", { class: "row", style: { "align-items": "end" }, onsubmit: (e) => { e.preventDefault(); setCode(code.value, "Code enregistré"); } },
+      h("label", { class: "grow" }, app.has_code ? "Nouveau code" : "Code (6 caractères minimum)", code), h("button", { class: "btn plain" }, "Enregistrer")),
+    app.has_code ? h("div", {}, h("button", { class: "btn danger", onclick: () => setCode("", "Code retiré") }, "Retirer le code")) : null));
 }
 function leaveApp() {
   view++;
   if (stopCamera) { stopCamera(); stopCamera = null; }
   onSheetClose = null;
   if (sheet.open) sheet.close();
-  $("nav").hidden = true;
+  $("nav").hidden = $("gear").hidden = true;
 }
 function showNoSession(reason) {
   leaveApp();
@@ -553,11 +654,11 @@ const VIEWS = { inventaire: viewInventory, scanner: viewScanner, catalogue: view
 function route() {
   const id = ++view;
   if (stopCamera) { stopCamera(); stopCamera = null; }
-  let name = location.hash.slice(2);
+  let [name, tab] = location.hash.slice(2).split("/");
   if (!VIEWS[name]) name = "inventaire";
   if (!app.profiles.length && name !== "reglages") { name = "reglages"; history.replaceState(null, "", "#/reglages"); }
-  for (const a of $("nav").children) a.hash === "#/" + name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
-  return attempt(() => VIEWS[name](id));
+  for (const a of [...$("nav").children, $("gear")]) a.hash === "#/" + name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  return attempt(() => VIEWS[name](id, tab));
 }
 addEventListener("hashchange", () => { if (sheet.open) { onSheetClose = null; sheet.close(); } scrollTo(0, 0); route(); });
 async function start() {
@@ -565,7 +666,7 @@ async function start() {
     if (!main.childElementCount) main.replaceChildren(h("div", { class: "panel empty" }, h("p", {}, e.message), h("button", { class: "btn", onclick: start }, "Réessayer")));
     return;
   }
-  $("nav").hidden = false;
+  $("nav").hidden = $("gear").hidden = false;
   main.replaceChildren();
   route();
 }

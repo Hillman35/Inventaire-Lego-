@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Construit le paquet Synology : python3 build.py [dossier de sortie]"""
+"""Construit le paquet Synology : python3 build.py DOSSIER ["Ce qui change"]
+
+Avec un texte, écrit aussi index.json, la fiche de mise à jour que lisent les NAS.
+"""
 import gzip
 import hashlib
 import io
+import json
 import os
 import re
+import shutil
 import sys
 import tarfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-BUILD = "0001"
 
 
 def add(tar, name, data, mode=0o644):
@@ -45,7 +49,8 @@ def read(*path):
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "dist")
     os.makedirs(out, exist_ok=True)
-    version = re.search(r'^VERSION = "([\d.]+)"', read("src", "server.py").decode(), re.M).group(1) + "-" + BUILD
+    version = "-".join(re.search(r'^%s = "([\d.]+)"' % name, read("src", "server.py").decode(), re.M).group(1)
+                       for name in ("VERSION", "BUILD"))
 
     def versioned(name, data):
         """Une adresse par version : le navigateur ne ressort pas les anciens fichiers."""
@@ -70,6 +75,14 @@ def main():
         add(tar, "package.tgz", payload)
         add_tree(tar, os.path.join(ROOT, "spk", "scripts"), "scripts/", 0o755)
         add_tree(tar, os.path.join(ROOT, "spk", "conf"), "conf/")
+    if len(sys.argv) > 2:
+        with open(path, "rb") as handle:
+            data = handle.read()
+        with open(os.path.join(out, "index.json"), "w", encoding="utf-8") as handle:
+            json.dump({"version": version, "file": os.path.basename(path), "md5": hashlib.md5(data).hexdigest(),
+                       "size": len(data), "changelog": sys.argv[2]}, handle, ensure_ascii=False, indent=2)
+        for size in ("72", "256"):
+            shutil.copy(os.path.join(ROOT, "src", "ui", "images", "icon_%s.png" % size), os.path.join(out, "icone-%s.png" % size))
     print(path)
 
 

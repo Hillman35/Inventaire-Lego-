@@ -2,6 +2,7 @@
 import gzip
 import json
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 THEMES = "id,name,parent_id\n158,Star Wars,\n171,Ultimate Collector Series,158\n1,Technic,\n673,Harry Potter,\n246,Icons,\n"
@@ -23,6 +24,8 @@ PRODUCTS = {
 
 class Fake(BaseHTTPRequestHandler):
     down = False
+    limit = False
+    asked = []
 
     def log_message(self, *args):
         pass
@@ -41,7 +44,32 @@ class Fake(BaseHTTPRequestHandler):
                 return self.reply(b"{}", 429)
             title = PRODUCTS.get(code)
             return self.reply(json.dumps({"items": [{"brand": "LEGO", "title": title}] if title else []}).encode())
+        if path == "/opfs":
+            return self.reply(json.dumps({"count": 3, "products": [
+                {"code": "5702014800001", "product_name": "Technic 42083 Bugatti Chiron"},
+                {"code": "5702014800002", "product_name": "Gobelet"},
+                {"code": "0673419280000", "product_name": "LEGO 75185 Tracker I"}]}).encode())
+        if path == "/maj/index.json":
+            return self.reply(json.dumps({"version": "9.0.0-0099", "file": "inventaire-lego-9.0.0-0099-noarch.spk",
+                                          "md5": "0" * 32, "size": 5, "changelog": "Essai"}).encode())
         self.reply(b'{"status":0}', 404)
+
+    def do_POST(self):
+        """Brickset : trois sets par page de deux, puis la limite quotidienne si « limit »."""
+        fields = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode()))
+        if fields["apiKey"] != "bonne-cle":
+            return self.reply(b'{"status":"error","message":"Invalid API key"}')
+        if self.path.endswith("/checkKey"):
+            return self.reply(b'{"status":"success"}')
+        wanted = json.loads(fields["params"])
+        Fake.asked.append(wanted)
+        if Fake.limit:
+            return self.reply(b'{"status":"error","message":"API limit exceeded"}')
+        sets = [{"number": n, "numberVariant": 1, "barcode": {"EAN": e, "UPC": u}} for n, y, e, u in (
+            ("75192", 2017, "5702015869935", "673419267496"), ("75185", 2017, "5702015868563", ""), ("71043", 2018, "5702016110388", ""))
+            if "year" not in wanted or str(y) in wanted["year"].split(",")]
+        page = wanted["pageNumber"] - 1
+        self.reply(json.dumps({"status": "success", "matches": len(sets), "sets": sets[page * 2:page * 2 + 2]}).encode())
 
     def reply(self, data, status=200):
         self.send_response(status)

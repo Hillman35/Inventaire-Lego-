@@ -30,8 +30,11 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import dsm
+import sources
+import update
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+BUILD = "0002"      # augmente à chaque paquet publié
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
 
@@ -64,7 +67,8 @@ CREATE TABLE IF NOT EXISTS items(
   quantity INTEGER NOT NULL, state TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
   added_at INTEGER NOT NULL, PRIMARY KEY(profile_id, set_num));
 CREATE INDEX IF NOT EXISTS items_set ON items(set_num);
-CREATE TABLE IF NOT EXISTS barcodes(code TEXT PRIMARY KEY, set_num TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS barcodes(code TEXT PRIMARY KEY, set_num TEXT NOT NULL, created_at INTEGER NOT NULL,
+  source TEXT NOT NULL DEFAULT 'moi');
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
@@ -124,6 +128,8 @@ class Store:
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            if "source" not in [c["name"] for c in db.execute("PRAGMA table_info(barcodes)")]:   # version 1.0
+                db.execute("ALTER TABLE barcodes ADD COLUMN source TEXT NOT NULL DEFAULT 'moi'")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=20, factory=Connection)
@@ -162,6 +168,7 @@ class Catalog:
         self.lock = threading.Lock()
         self.running = False
         self.error = ""
+        self.after_weekly = None    # suite de la mise à jour hebdomadaire : les codes-barres
 
     def status(self, db):
         count = db.execute("SELECT COUNT(*) FROM sets WHERE custom=0").fetchone()[0]
@@ -187,6 +194,8 @@ class Catalog:
                 getattr(exc, "reason", None) or exc)
         finally:
             self.running = False
+            if self.after_weekly:
+                self.after_weekly()
 
     @staticmethod
     def _rows(name):
@@ -247,13 +256,17 @@ def numbers_in(text):
     return list(dict.fromkeys(n + "-" + (v or "1") for n, v in found))
 
 
+UPC_STATE = {"at": 0, "error": ""}   # dernière recherche en ligne, montrée dans les réglages
+
+
 def lookup_titles(code):
     """Nom du produit selon les bases publiques, et si l'une d'elles a refusé faute de quota."""
     titles = []
     try:
         data = json.loads(http_get("%s/%s.json?fields=product_name,brands" % (OPF_URL, code), 8, 2 << 20))
         product = data.get("product") or {}
-        titles.append("%s %s" % (product.get("brands") or "", product.get("product_name") or ""))
+        if product.get("product_name"):
+            titles.append("%s %s" % (product.get("brands") or "", product["product_name"]))
     except Exception as exc:
         log.info("Open Products Facts %s : %s", code, exc)
     if any("lego" in fold(t) and numbers_in(t) for t in titles):
@@ -261,11 +274,14 @@ def lookup_titles(code):
     # En second, car son accès gratuit est limité en nombre de demandes.
     try:
         data = json.loads(http_get(UPC_URL + "?" + urllib.parse.urlencode({"upc": code}), 8, 2 << 20))
+        UPC_STATE.update(at=int(time.time()), error="")
         for item in data.get("items") or []:
             titles.append(" ".join(str(item.get(k) or "") for k in ("brand", "title", "model")))
     except Exception as exc:
         log.info("UPCitemdb %s : %s", code, exc)
-        return titles, getattr(exc, "code", None) == 429
+        limited = getattr(exc, "code", None) == 429
+        UPC_STATE.update(at=int(time.time()), error="Limite gratuite atteinte pour le moment." if limited else "Base injoignable.")
+        return titles, limited
     return titles, False
 
 
@@ -284,12 +300,25 @@ def rank_sets(db, titles):
             if num not in scored or score > scored[num][0]:
                 scored[num] = score, row, sure
     ranked = sorted(scored.values(), key=lambda entry: -entry[0])
+    if not ranked:
+        # Certaines fiches n'ont que le nom du set, sans son numéro.
+        for title in titles:
+            name = re.sub(r"\s+", " ", re.sub(r"\blego\b[®™]?", " ", title, flags=re.I)).strip(" -,")
+            rows = db.execute("SELECT * FROM sets WHERE name=? COLLATE NOCASE ORDER BY num_parts DESC LIMIT 6",
+                              (name,)).fetchall() if len(name) > 4 else []
+            if rows:
+                return rows, False
     # Un nombre du titre peut être une année ou un nombre de pièces : si un seul set
     # a aussi le bon nom, c'est lui.
     named = [entry for entry in ranked if entry[2]]
     if len(named) == 1:
         ranked = named
     return [entry[1] for entry in ranked][:6], len(named) == 1
+
+
+def certain_set(db, title):
+    rows, sure = rank_sets(db, [title])
+    return rows[0]["set_num"] if sure else ""
 
 
 # ---------------------------------------------------------------- lectures
@@ -348,6 +377,9 @@ class Api:
         self.ports = ports
         self.failures = {}
         self.dsm_sessions = dsm.Sessions()
+        self.updates = update.Updates(VERSION + "-" + BUILD)
+        self.barcodes = sources.Barcodes(store, (get_setting, put_setting), normalize_code, certain_set)
+        catalog.after_weekly = self.scan_barcodes
         self.failures_lock = threading.Lock()
 
     # -- accès -------------------------------------------------------------
@@ -416,7 +448,7 @@ class Api:
                 "SELECT COUNT(DISTINCT i.set_num) AS sets,COALESCE(SUM(i.quantity),0) AS boxes,"
                 "COALESCE(SUM(i.quantity*s.num_parts),0) AS parts "
                 "FROM items i JOIN sets s ON s.set_num=i.set_num").fetchone()
-            return {"version": VERSION, "profiles": profiles, "total": dict(total),
+            return {"version": VERSION, "update": self.updates.waiting(), "profiles": profiles, "total": dict(total),
                     "catalog": self.catalog.status(db), "https_port": self.ports.get("https"),
                     "has_code": bool(get_setting(db, "access_code"))}
 
@@ -475,8 +507,9 @@ class Api:
                            (profile_id, num, quantity, state, note, int(time.time())))
                 if body.get("code"):
                     code = normalize_code(as_text(body["code"], "Code", 500))
-                    db.execute("INSERT INTO barcodes VALUES(?,?,?) ON CONFLICT(code) DO UPDATE SET "
-                               "set_num=excluded.set_num", (code, num, int(time.time())))
+                    db.execute("INSERT INTO barcodes(code,set_num,created_at) VALUES(?,?,?) ON CONFLICT(code) "
+                               "DO UPDATE SET set_num=excluded.set_num,source='moi' "
+                               "WHERE set_num<>excluded.set_num", (code, num, int(time.time())))
             return one_set(db, num)
 
     def inventory(self, query):
@@ -600,6 +633,39 @@ class Api:
             sure = sure or (len(rows) == 1 and re.fullmatch(r"\d{4,7}(-\d{1,2})?", raw) is not None)
             return {"code": code, "sure": sure, "limited": limited, "sets": set_dicts(db, rows)}
 
+    # -- bases LEGO --------------------------------------------------------
+    def scan_barcodes(self):
+        with self.store.connect() as db:
+            names = ["opf"] + (["brickset"] if get_setting(db, "brickset_key") else [])
+        return self.barcodes.start(names)
+
+    def sources(self):
+        with self.store.connect() as db:
+            return dict(self.barcodes.status(db), catalog=self.catalog.status(db), upc=dict(UPC_STATE))
+
+    def scan_source(self, body):
+        """`all` lit le catalogue, puis les codes-barres à la suite."""
+        name = body.get("source")
+        if name in ("all", "rebrickable"):
+            return {"started": self.catalog.start_refresh()}
+        if name not in ("opf", "brickset"):
+            raise ApiError(400, "Base inconnue.")
+        return {"started": self.barcodes.start([name])}
+
+    def set_brickset_key(self, body):
+        key = as_text(body.get("key"), "Clé", 100)
+        if key:
+            try:
+                sources.brickset("checkKey", apiKey=key)
+            except sources.SourceError as exc:
+                raise ApiError(400, str(exc))
+        with self.store.write_lock, self.store.connect() as db:
+            put_setting(db, "brickset_key", key)
+            put_setting(db, "brickset_error", "")
+        if key:
+            self.barcodes.start(["brickset"])
+        return {"ok": True}
+
     # -- import et export --------------------------------------------------
     def export_csv(self):
         out = io.StringIO()
@@ -700,6 +766,9 @@ class Handler(BaseHTTPRequestHandler):
             if url.path.startswith("/api/"):
                 body = self.read_body(method)
                 self.call(method, url.path[5:], dict(urllib.parse.parse_qsl(url.query)), body)
+            elif url.path == "/paquets" and method in ("GET", "POST"):
+                self.drain()
+                self.send_json(self.api.updates.feed())     # lu par le Centre de paquets, sans secret
             elif (method, url.path) == ("POST", "/dsm-check"):
                 body = self.read_body(method)
                 # Réservé à dsm_cgi.py ; un proxy inversé ajoute toujours cet en-tête.
@@ -718,9 +787,7 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("%s %s", method, self.path)
             self.send_json({"error": "Erreur interne. Le journal du paquet donne le détail."}, 500)
 
-    def read_body(self, method):
-        if method == "GET":
-            return {}
+    def drain(self):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -728,7 +795,12 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 <= length <= MAX_BODY:
             self.close_connection = True
             raise ApiError(413, "Fichier trop volumineux.")
-        raw = self.rfile.read(length)
+        return self.rfile.read(length)
+
+    def read_body(self, method):
+        if method == "GET":
+            return {}
+        raw = self.drain()
         # En-tête impossible à poser depuis un autre site : bloque les requêtes forgées.
         if self.headers.get("X-Requested-With") != "inventaire":
             raise ApiError(403, "Requête refusée.")
@@ -775,7 +847,10 @@ class Handler(BaseHTTPRequestHandler):
                 ("GET", "themes"): api.themes,
                 ("GET", "inventory"): lambda: api.inventory(query),
                 ("GET", "catalog"): lambda: api.search_catalog(query),
-                ("POST", "catalog/refresh"): lambda: {"started": api.catalog.start_refresh()},
+                ("GET", "sources"): api.sources,
+                ("POST", "sources/scan"): lambda: api.scan_source(body),
+                ("PUT", "sources/brickset-key"): lambda: api.set_brickset_key(body),
+                ("GET", "update"): lambda: api.updates.view("force" in query),
                 ("POST", "profiles"): lambda: api.save_profile(body),
                 ("PUT", "items"): lambda: api.put_item(body),
                 ("POST", "sets"): lambda: api.add_custom(body),

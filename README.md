@@ -21,11 +21,21 @@ Si le pare-feu de DSM est actif, autorise les ports 8380 et 8381 pour le réseau
 
 Si le paquet refuse de démarrer parce que Python est introuvable, installe **Python 3.9** depuis le Centre de paquets, puis relance-le.
 
+## Mettre à jour
+
+La roue dentée porte un point rouge quand une nouvelle version est publiée. Dans DSM, avec un compte administrateur, ouvre **Réglages > Mise à jour** et clique sur **Proposer dans le Centre de paquets**. L'application s'ajoute alors comme source de paquets (`http://127.0.0.1:8380/paquets`), et le Centre de paquets propose la mise à jour. L'inventaire est conservé.
+
+Pour passer de la version 1.0 à la 1.1, installe le fichier `.spk` à la main, par-dessus l'ancienne version.
+
 ## À distance, par QuickConnect
 
 Ouvre DSM avec ton adresse QuickConnect, connecte-toi, puis lance **Inventaire LEGO** depuis le menu principal. L'application s'affiche dans une fenêtre de DSM, à la même adresse que lui : QuickConnect la relaie donc comme le reste. Tout utilisateur connecté à DSM y a accès.
 
 Cette adresse est sécurisée : la caméra du téléphone y fonctionne sans avertissement.
+
+## Ajouter à la main
+
+Dans **Inventaire**, clique sur **Ajouter un set**, tape le numéro (par exemple 75192), puis choisis à qui il est. Les noms du catalogue sont en anglais.
 
 ## Scanner
 
@@ -45,22 +55,23 @@ Sans HTTPS, « Prendre le code en photo » fonctionne quand même.
 
 ### Codes inconnus
 
-Le code-barres d'une boîte ne contient pas le numéro du set. L'application interroge deux bases publiques, qui ne connaissent pas toutes les boîtes. Quand un code est inconnu, tape le numéro imprimé sur la boîte : il est retenu pour la prochaine fois.
+Le code-barres d'une boîte ne contient pas le numéro du set. L'application cherche dans plusieurs bases, qui ne connaissent pas toutes les boîtes. Pour en reconnaître davantage, ajoute une clé Brickset gratuite dans **Réglages > Bases LEGO**. Quand un code est inconnu, tape le numéro imprimé sur la boîte : il est retenu pour la prochaine fois.
 
 ## Données
 
 | Donnée | Source |
 | --- | --- |
 | Sets, thèmes, images | [Rebrickable](https://rebrickable.com/downloads/), base tenue par des passionnés, mise à jour chaque semaine |
-| Codes-barres | [Open Products Facts](https://world.openproductsfacts.org/), puis [UPCitemdb](https://www.upcitemdb.com/) |
+| Codes-barres copiés sur le NAS | [Brickset](https://brickset.com/) avec ta clé, et [Open Products Facts](https://world.openproductsfacts.org/) |
+| Codes-barres cherchés en ligne au moment du scan | Open Products Facts, puis [UPCitemdb](https://www.upcitemdb.com/) |
 
 LEGO ne publie pas de base de données ouverte. Seuls les codes scannés sont envoyés aux bases de codes-barres. L'inventaire reste sur le NAS, dans `/var/packages/inventaire-lego/var/inventaire.db`.
 
-Exporte l'inventaire en CSV (**Profils > Sauvegarde**) avant de désinstaller le paquet.
+Exporte l'inventaire en CSV (**Réglages > Sauvegarde et accès**) avant de désinstaller le paquet.
 
 ## Sécurité
 
-Dans DSM et par QuickConnect, il faut être connecté à DSM. Par l'adresse directe (ports 8380 et 8381), toute personne connectée au réseau local peut ouvrir et modifier l'inventaire, sauf si tu définis un code dans **Profils**. N'ouvre pas ces ports sur ta box.
+Dans DSM et par QuickConnect, il faut être connecté à DSM. Par l'adresse directe (ports 8380 et 8381), toute personne connectée au réseau local peut ouvrir et modifier l'inventaire, sauf si tu définis un code dans **Réglages > Sauvegarde et accès**. N'ouvre pas ces ports sur ta box.
 
 Code oublié, en SSH sur le NAS :
 
@@ -75,13 +86,13 @@ Le serveur n'utilise que la bibliothèque standard de Python 3.8. L'interface n'
 ```sh
 python3 src/server.py --data /tmp/lego     # lancer en local
 python3 -m unittest discover tests         # tester
-python3 build.py paquets                   # construire le paquet
+python3 build.py paquets "Ce qui change"   # construire et publier le paquet
 python3 tools/make_icons.py                # redessiner le logo
 ```
 
 `tests/fake_dsm.py` imite DSM pour essayer la fenêtre et `api.cgi` sans NAS.
 
-Pour publier une version, augmente `VERSION` dans `src/server.py`.
+Pour publier une version, augmente `VERSION` et `BUILD` dans `src/server.py`, lance `build.py` avec un texte, puis pousse le dossier `paquets` sur la branche `main`. Le dépôt doit rester public pour que les NAS lisent les mises à jour.
 
 Bibliothèques incluses : [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (MIT) et la police Lexend (OFL), avec leurs licences dans `src/web/vendor`.
 
