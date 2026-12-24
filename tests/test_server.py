@@ -1,0 +1,166 @@
+"""python3 -m unittest discover tests"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "src")]
+import fakes  # noqa: E402
+import server  # noqa: E402
+
+
+class AppTest(unittest.TestCase):
+    def setUp(self):
+        fakes.Fake.down = False
+        self.fake = fakes.start()
+        base = "http://127.0.0.1:%d" % self.fake.server_port
+        server.CATALOG_URL, server.UPC_URL, server.OPF_URL = base + "/cat", base + "/upc", base + "/opf"
+        self.tmp = tempfile.TemporaryDirectory()
+        store = server.Store(os.path.join(self.tmp.name, "t.db"))
+        self.catalog = server.Catalog(store)
+        self.catalog._refresh()
+        server.Handler.api = server.Api(store, self.catalog, {})
+        self.http = server.Server(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.cookie = ""
+
+    def tearDown(self):
+        for s in (self.http, self.fake):
+            s.shutdown()
+            s.server_close()
+        self.tmp.cleanup()
+
+    def call(self, method, path, body=None, expect=200, headers=None):
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d/%s" % (self.http.server_port, path), method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"X-Requested-With": "inventaire", "Cookie": self.cookie} if headers is None else headers)
+        try:
+            response = urllib.request.urlopen(request)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            data = response.read()
+            self.assertEqual(response.status, expect, data)
+            if response.headers.get("Set-Cookie"):
+                self.cookie = response.headers["Set-Cookie"].split(";")[0]
+            return json.loads(data) if "json" in response.headers["Content-Type"] else data.decode("utf-8-sig")
+
+    def profile(self, name):
+        return self.call("POST", "api/profiles", {"name": name, "color": "#D7263D"})["id"]
+
+    def test_profiles(self):
+        lea = self.profile("Léa")
+        self.call("POST", "api/profiles", {"name": "LEA", "color": "#D7263D"}, 409)
+        self.call("POST", "api/profiles", {"name": " ", "color": "#D7263D"}, 400)
+        self.call("PUT", "api/profiles/%d" % lea, {"name": "Léa B", "color": "#1D5FBF"})
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "delta": 1})
+        self.call("DELETE", "api/profiles/%d" % lea)
+        self.assertEqual(self.call("GET", "api/inventory")["sets"], [])
+
+    def test_inventory_per_profile(self):
+        lea, tom = self.profile("Léa"), self.profile("Tom")
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "delta": 1})
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "delta": 1})
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "state": "monte", "note": "salon"})
+        self.call("PUT", "api/items", {"profile_id": tom, "set_num": "42083-1", "delta": 1})
+        mine = self.call("GET", "api/inventory?profile=%d" % lea)["sets"]
+        self.assertEqual([s["set_num"] for s in mine], ["75192-1"])
+        self.assertEqual({k: mine[0]["owners"][0][k] for k in ("quantity", "state", "note")},
+                         {"quantity": 2, "state": "monte", "note": "salon"})
+        state = self.call("GET", "api/state")
+        self.assertEqual(state["total"], {"sets": 2, "boxes": 3, "parts": 2 * 7541 + 3599})
+        self.call("PUT", "api/items", {"profile_id": tom, "set_num": "42083-1", "delta": -1})
+        self.assertEqual(len(self.call("GET", "api/inventory")["sets"]), 1)
+        self.call("PUT", "api/items", {"profile_id": 99, "set_num": "42083-1", "delta": 1}, 404)
+        self.call("PUT", "api/items", {"profile_id": tom, "set_num": "0-1", "delta": 1}, 404)
+
+    def test_catalog(self):
+        lea = self.profile("Léa")
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "delta": 1})
+        found = self.call("GET", "api/catalog?theme=158")
+        self.assertEqual((found["total"], found["owned"]), (2, 1))
+        missing = self.call("GET", "api/catalog?theme=158&owned=no&profile=%d" % lea)["sets"]
+        self.assertEqual([s["set_num"] for s in missing], ["75185-1"])
+        self.assertEqual(self.call("GET", "api/catalog?q=falcon+mill&owned=yes&profile=%d" % lea)["sets"][0]["set_num"], "75192-1")
+        self.assertEqual(self.call("GET", "api/catalog?q=%25")["total"], 0)
+        self.assertEqual(self.call("GET", "api/catalog?q=2017")["sets"][0]["set_num"], "2017-1")
+
+    def test_scan(self):
+        lea = self.profile("Léa")
+        r = self.call("POST", "api/scan", {"code": "5702015868563"})
+        self.assertEqual(([s["set_num"] for s in r["sets"]], r["sure"]), (["75185-1"], True))
+        # « 2017 » est aussi un numéro de set : le nom départage.
+        r = self.call("POST", "api/scan", {"code": "5702015591973"})
+        self.assertEqual(([s["set_num"] for s in r["sets"]], r["sure"]), (["42049-1"], True))
+        r = self.call("POST", "api/scan", {"code": "5702010000000"})
+        self.assertEqual((len(r["sets"]), r["sure"]), (2, False))
+        self.assertTrue(self.call("POST", "api/scan", {"code": "4290000000000"})["limited"])
+        # Code inconnu : associé une fois, reconnu ensuite, même lu en UPC-A.
+        r = self.call("POST", "api/scan", {"code": "0673419280000"})
+        self.assertEqual(r["sets"], [])
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "10294-1", "delta": 1, "code": r["code"]})
+        fakes.Fake.down = True
+        r = self.call("POST", "api/scan", {"code": "673419280000"})
+        self.assertEqual((r["sets"][0]["set_num"], r["sure"]), ("10294-1", True))
+        r = self.call("POST", "api/scan", {"code": "https://www.lego.com/service/buildinginstructions/71043?x=1"})
+        self.assertEqual(r["sets"][0]["set_num"], "71043-1")
+        self.assertTrue(self.call("POST", "api/scan", {"code": "42083"})["sure"])
+
+    def test_refresh_failure_keeps_catalog(self):
+        fakes.Fake.down = True
+        self.catalog._refresh()
+        state = self.call("GET", "api/state")["catalog"]
+        self.assertEqual(state["count"], 7)
+        self.assertIn("impossible", state["error"])
+
+    def test_csv_round_trip(self):
+        lea = self.profile("Léa")
+        self.call("POST", "api/sets", {"set_num": "99999", "name": "=Rare; \"set\"", "num_parts": 12})
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "99999-1", "quantity": 3, "note": "-a\nb"})
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "quantity": 1, "state": "neuf"})
+        text = self.call("GET", "api/export.csv")
+        before = self.call("GET", "api/inventory?sort=number")["sets"]
+        self.call("DELETE", "api/profiles/%d" % lea)
+        self.assertEqual(self.call("POST", "api/import", {"csv": text})["imported"], 2)
+        after = self.call("GET", "api/inventory?sort=number")["sets"]
+        for sets in (before, after):
+            for s in sets:
+                for o in s["owners"]:
+                    o.pop("profile_id"), o.pop("added_at")
+        self.assertEqual(before, after)
+        r = self.call("POST", "api/import", {"csv": "profil,numero\nTom,42083\nTom,55555\n"})
+        self.assertEqual((r["imported"], r["skipped"]), (1, ["55555-1"]))
+        self.call("POST", "api/import", {"csv": "a,b\n1,2"}, 400)
+
+    def test_access_code(self):
+        self.call("PUT", "api/access-code", {"code": "123"}, 400)
+        self.call("PUT", "api/access-code", {"code": "briques"})
+        self.call("GET", "api/state")
+        self.cookie = ""
+        self.call("GET", "api/state", expect=401)
+        self.call("GET", "api/export.csv", expect=401)
+        self.call("PUT", "api/access-code", {"code": ""}, 401)
+        self.call("POST", "api/login", {"code": "faux"}, 403)
+        self.call("POST", "api/login", {"code": "briques"})
+        self.call("GET", "api/state")
+        self.cookie = ""
+        for _ in range(5):
+            self.call("POST", "api/login", {"code": "faux"}, 403)
+        self.call("POST", "api/login", {"code": "briques"}, 429)
+
+    def test_http_guards(self):
+        self.call("POST", "api/profiles", {"name": "X", "color": "#000000"}, 403, headers={})
+        self.call("GET", "../server.py", expect=404)
+        self.call("GET", "%2e%2e/server.py", expect=404)
+        self.call("GET", "api/inventory?profile=x", expect=400)
+        self.assertIn("<title>", self.call("GET", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

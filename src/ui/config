@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "local.inventaire-lego": {
+      "type": "url",
+      "icon": "images/icon_{0}.png",
+      "title": "Inventaire LEGO",
+      "desc": "Inventaire des sets LEGO",
+      "protocol": "http",
+      "port": "8380",
+      "url": "/",
+      "allUsers": true
+    }
+  }
+}

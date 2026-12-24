@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Inventaire LEGO</title>
+<meta name="theme-color" content="#F2C200">
+<link rel="icon" href="icons/icon_64.png">
+<link rel="apple-touch-icon" href="icons/icon_256.png">
+<link rel="manifest" href="app.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><a class="brand" href="#/inventaire"><img src="icons/icon_64.png" alt="" width="34" height="34"><span>Inventaire LEGO</span></a>
+<nav id="nav" aria-label="Navigation">
+<a href="#/inventaire"><svg viewBox="0 0 24 24"><path d="M3 10h18v10H3zM6 10V6h4v4M14 10V6h4v4"/></svg><span>Inventaire</span></a>
+<a href="#/scanner"><svg viewBox="0 0 24 24"><path d="M3 8V4h4M17 4h4v4M21 16v4h-4M7 20H3v-4M8 8v8M12 8v8M16 8v8"/></svg><span>Scanner</span></a>
+<a href="#/catalogue"><svg viewBox="0 0 24 24"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 21 21"/></svg><span>Catalogue</span></a>
+<a href="#/reglages"><svg viewBox="0 0 24 24"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.5-4 3-6 6.500-6s6 2 6.500 6M16 4.500a3.500 3.500 0 0 1 0 6.200M18 14.300c2 .8 3.200 2.700 3.500 5.700"/></svg><span>Profils</span></a>
+</nav></header>
+<main id="main" tabindex="-1"></main>
+<dialog id="sheet" aria-label="Détail"></dialog>
+<div id="toast" role="status"></div>
+<script src="vendor/zxing_reader.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>
