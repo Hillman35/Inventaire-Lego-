@@ -24,6 +24,8 @@ case "$1" in
     start)
         running && exit 0
         python=$(find_python) || fail "Python 3.8 ou plus récent est introuvable. Installe « Python 3.9 » depuis le Centre de paquets."
+        echo "$python" > "$VAR/python"      # lu par ui/api.cgi
+        chmod 644 "$VAR/python"
         [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt 1000000 ] && mv -f "$LOG_FILE" "$LOG_FILE.1"
         cd "$VAR" || exit 1
         PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 \

@@ -36,17 +36,37 @@ function toast(text) {
   toastTimer = setTimeout(() => { $("toast").textContent = ""; }, 3800);
 }
 
-async function api(method, path, body) {
-  let res;
+/* Ouverte dans DSM (donc aussi par QuickConnect), la page passe par api.cgi, qui vérifie la session DSM. */
+const DSM = location.pathname.startsWith("/webman/3rdparty/");
+let synoToken = "";
+const link = (path, method) => (!DSM ? "api/" + path
+  : `api.cgi?p=${encodeURIComponent("/api/" + path)}${method ? "&m=" + method : ""}${synoToken ? "&SynoToken=" + encodeURIComponent(synoToken) : ""}`);
+async function findToken() {
+  for (const w of [window.parent, window.opener]) {
+    try { synoToken = w.SYNO.SDS.Session.SynoToken || synoToken; } catch { /* fenêtre absente ou étrangère */ }
+  }
   try {
-    res = await fetch("api/" + path, {
-      method, headers: { "X-Requested-With": "inventaire", "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } catch { throw new Error("Le NAS ne répond pas. Vérifie la connexion puis réessaie."); }
-  const data = await res.json().catch(() => ({ error: "Réponse illisible du serveur." }));
-  if (res.status === 401) { showLogin(); throw new Error("Code d'accès demandé."); }
-  if (!res.ok) throw new Error(data.error);
+    synoToken = (await (await fetch("/webman/login.cgi", { cache: "no-store" })).json()).SynoToken || synoToken;
+  } catch { /* pas de jeton : la session peut suffire */ }
+}
+async function api(method, path, body) {
+  const send = async () => {
+    let res;
+    try {
+      res = await fetch(link(path, method === "GET" ? "" : method), {
+        method: DSM && method !== "GET" ? "POST" : method,
+        headers: { "X-Requested-With": "inventaire", "Content-Type": "application/json" },
+        body: method === "GET" ? undefined : JSON.stringify(body || {}),
+      });
+    } catch { throw new Error("Le NAS ne répond pas. Vérifie la connexion puis réessaie."); }
+    const data = await res.json().catch(() => ({ error: "Réponse illisible du serveur." }));
+    return { data, status: data._status || (data.error && res.ok ? 500 : res.status) };
+  };
+  let { data, status } = await send();
+  if (data.dsm) { await findToken(); ({ data, status } = await send()); }
+  if (data.dsm) { showNoSession(data.error); throw new Error("Connexion à DSM demandée."); }
+  if (status === 401) { showLogin(); throw new Error("Code d'accès demandé."); }
+  if (status >= 400) throw new Error(data.error);
   return data;
 }
 /** Exécute une action et affiche l'erreur éventuelle. */
@@ -68,7 +88,12 @@ function picture(set) {
   const box = h("div", { class: "pic" });
   if (!set.img_url || !/^https:\/\//.test(set.img_url)) { box.append("Pas d'image"); return box; }
   const img = h("img", { src: set.img_url, alt: "", loading: "lazy" });
-  img.addEventListener("error", () => box.replaceChildren("Image indisponible"));
+  let relayed = !DSM;
+  img.addEventListener("error", () => {
+    if (relayed) return box.replaceChildren("Image indisponible");
+    relayed = true;         // DSM interdit les images venues d'ailleurs : le NAS la fournit
+    img.src = link("image?" + params({ num: set.set_num }));
+  });
   box.append(img);
   return box;
 }
@@ -251,7 +276,12 @@ function prepareReader() {
   return readerReady;
 }
 async function decode(source) {
-  await prepareReader();
+  try { await prepareReader(); } catch (e) {
+    // Selon ses réglages de sécurité, DSM peut bloquer notre lecteur : celui du navigateur prend le relais.
+    if (!("BarcodeDetector" in window)) throw e;
+    const [hit] = await new BarcodeDetector().detect(source instanceof Blob ? await createImageBitmap(source) : source);
+    return hit ? hit.rawValue : "";
+  }
   const found = await ZXingWASM.readBarcodes(source, READER);
   const hit = found.find((r) => r.isValid && r.text);
   return hit ? hit.text : "";
@@ -381,7 +411,7 @@ async function viewScanner(id) {
   drawSession();
 
   if (!window.isSecureContext || !navigator.mediaDevices) {
-    const link = app.https_port && location.protocol === "http:" ? `https://${location.hostname}:${app.https_port}/#/scanner` : "";
+    const link = app.https_port && location.protocol === "http:" && !/quickconnect\./.test(location.hostname) ? `https://${location.hostname}:${app.https_port}/#/scanner` : "";
     box.append(h("div", { class: "msg" }, h("p", {}, "Le navigateur n'autorise la caméra en direct que sur une adresse sécurisée."),
       link ? h("a", { class: "btn", href: link }, "Ouvrir la version sécurisée") : null,
       h("p", { class: "small" }, link ? "Un avertissement s'affiche la première fois : choisis « Avancé », puis continue. Sinon, prends le code en photo." : "Prends plutôt le code en photo.")));
@@ -488,21 +518,31 @@ async function viewSettings(id) {
       h("p", { class: "small muted" }, "Source : Rebrickable, une base tenue par des passionnés. LEGO ne publie pas de base ouverte. Mise à jour automatique chaque semaine."),
       h("div", {}, h("button", { class: "btn plain", disabled: c.running, onclick: () => attempt(async () => { await api("POST", "catalog/refresh"); await refresh(); route(); }) }, "Mettre à jour maintenant"))),
     h("section", { class: "panel stack" }, h("h2", {}, "Sauvegarde"), h("p", { class: "muted small" }, "Le fichier CSV s'ouvre dans Excel et peut être réimporté ici."),
-      h("div", { class: "row" }, h("a", { class: "btn plain", href: "api/export.csv", download: "inventaire-lego.csv" }, "Exporter l'inventaire"), h("label", { class: "btn plain file" }, "Importer un CSV", file))),
+      h("div", { class: "row" }, h("a", { class: "btn plain", href: link("export.csv"), download: "inventaire-lego.csv" }, "Exporter l'inventaire"), h("label", { class: "btn plain file" }, "Importer un CSV", file))),
     h("section", { class: "panel stack" }, h("h2", {}, "Code d'accès"),
-      h("p", { class: "muted small" }, app.has_code ? "Un code est demandé sur chaque nouvel appareil." : "Sans code, toute personne connectée à ton réseau peut ouvrir l'application. Un code est indispensable si tu la rends accessible depuis Internet."),
+      h("p", { class: "muted small" }, DSM ? "Ici, la connexion à DSM protège déjà l'inventaire. Le code protège en plus l'adresse directe du NAS sur ton réseau." : app.has_code ? "Un code est demandé sur chaque nouvel appareil." : "Sans code, toute personne connectée à ton réseau peut ouvrir l'application. Un code est indispensable si tu la rends accessible depuis Internet."),
       h("form", { class: "row", style: { "align-items": "end" }, onsubmit: (e) => { e.preventDefault(); setCode(code.value, "Code enregistré"); } },
         h("label", { class: "grow" }, app.has_code ? "Nouveau code" : "Code (6 caractères minimum)", code), h("button", { class: "btn plain" }, "Enregistrer")),
       app.has_code ? h("div", {}, h("button", { class: "btn danger", onclick: () => setCode("", "Code retiré") }, "Retirer le code")) : null),
     h("p", { class: "small muted" }, `Version ${app.version}. Application personnelle, sans lien avec le groupe LEGO.`));
   if (c.running) setTimeout(() => { if (id === view && !main.contains(document.activeElement)) attempt(async () => { await refresh(); if (id === view) route(); }); }, 3000);
 }
-function showLogin() {
+function leaveApp() {
   view++;
   if (stopCamera) { stopCamera(); stopCamera = null; }
   onSheetClose = null;
   if (sheet.open) sheet.close();
   $("nav").hidden = true;
+}
+function showNoSession(reason) {
+  leaveApp();
+  main.replaceChildren(h("div", { class: "panel empty" }, h("h1", {}, "Connecte-toi à DSM"),
+    h("p", {}, "Ouvre DSM, connecte-toi, puis reviens ici."),
+    h("div", { class: "row" }, h("a", { class: "btn", href: "/", target: "_top" }, "Ouvrir DSM"), h("button", { class: "btn plain", onclick: start }, "Réessayer")),
+    h("p", { class: "small muted" }, reason)));
+}
+function showLogin() {
+  leaveApp();
   const code = h("input", { type: "password", required: true, autocomplete: "current-password" });
   main.replaceChildren(h("form", { class: "panel stack", onsubmit: (e) => { e.preventDefault(); attempt(async () => { await api("POST", "login", { code: code.value }); start(); }); } },
     h("h1", {}, "Code d'accès"), h("label", {}, "Saisis le code de la maison", code), h("button", { class: "btn" }, "Entrer")));

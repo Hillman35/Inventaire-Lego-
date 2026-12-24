@@ -1,14 +1,20 @@
 {
-  ".url": {
-    "local.inventaire-lego": {
-      "type": "url",
-      "icon": "images/icon_{0}.png",
+  "InventaireLego.js": {
+    "SYNO.SDS.InventaireLego.Application": {
+      "type": "app",
       "title": "Inventaire LEGO",
       "desc": "Inventaire des sets LEGO",
-      "protocol": "http",
-      "port": "8380",
-      "url": "/",
-      "allUsers": true
+      "icon": "images/icon_{0}.png",
+      "allUsers": true,
+      "allowMultiInstance": false,
+      "appWindow": "SYNO.SDS.InventaireLego.AppWindow",
+      "depend": ["SYNO.SDS.InventaireLego.AppWindow"]
+    },
+    "SYNO.SDS.InventaireLego.AppWindow": {
+      "type": "lib",
+      "title": "Inventaire LEGO",
+      "icon": "images/icon_{0}.png",
+      "depend": []
     }
   }
 }

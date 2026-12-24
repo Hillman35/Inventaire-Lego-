@@ -34,7 +34,7 @@ input[type=color]{padding:4px;width:60px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:12px}
 .card{background:var(--card);border:0;border-radius:14px;padding:0;text-align:left;cursor:pointer;overflow:hidden;display:flex;flex-direction:column}
 .pic{background:var(--well);aspect-ratio:4/3;display:grid;place-items:center;overflow:hidden;color:#5A6675;font-size:.8rem;padding:8px;width:100%}
-.pic img{width:100%;height:100%;object-fit:contain;mix-blend-mode:multiply}
+.pic{position:relative}.pic img{position:absolute;inset:8px;width:calc(100% - 16px);height:calc(100% - 16px);object-fit:contain;mix-blend-mode:multiply}
 .card .txt{padding:10px 12px 12px;display:grid;gap:3px;flex:1;align-content:start}.card .name{font-weight:550;line-height:1.25;overflow-wrap:anywhere}
 .tags{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}.tag{--c:#888;--t:#fff;background:var(--c);color:var(--t);font-size:.75rem;font-weight:600;border-radius:4px;padding:2px 7px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .empty{text-align:center;padding:44px 16px;display:grid;gap:14px;justify-items:center}

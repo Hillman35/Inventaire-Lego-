@@ -29,6 +29,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import dsm
+
 VERSION = "1.0.0"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
@@ -39,6 +41,8 @@ OPF_URL = os.environ.get("INVLEGO_OPF_URL", "https://world.openproductsfacts.org
 USER_AGENT = "InventaireLego/" + VERSION
 CATALOG_MAX_AGE = 7 * 86400
 SESSION_AGE = 180 * 86400
+IMAGE_HOST = "https://cdn.rebrickable.com/"
+MAX_IMAGES = 2000
 MAX_BODY = 8 * 1024 * 1024
 STATES = ("", "neuf", "monte", "demonte", "incomplet")
 
@@ -343,6 +347,7 @@ class Api:
         self.catalog = catalog
         self.ports = ports
         self.failures = {}
+        self.dsm_sessions = dsm.Sessions()
         self.failures_lock = threading.Lock()
 
     # -- accès -------------------------------------------------------------
@@ -492,6 +497,46 @@ class Api:
             return {"sets": set_dicts(db, rows)}
 
     # -- catalogue ---------------------------------------------------------
+    def image(self, num):
+        """Image d'un set, gardée sur le NAS : la page ouverte dans DSM ne peut pas la charger ailleurs."""
+        with self.store.connect() as db:
+            row = db.execute("SELECT img_url FROM sets WHERE set_num=?", (num,)).fetchone()
+        url = row["img_url"] if row else ""
+        if not url.startswith(IMAGE_HOST):
+            raise ApiError(404, "Pas d'image.")
+        folder = os.path.join(os.path.dirname(self.store.path), "images")
+        path = os.path.join(folder, hashlib.sha256(url.encode()).hexdigest())
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError:
+            try:
+                data = http_get(url, 15, 8 << 20)
+            except Exception as exc:
+                log.info("Image %s : %s", num, exc)
+                raise ApiError(502, "Image indisponible.")
+            os.makedirs(folder, exist_ok=True)
+            saved = sorted(os.scandir(folder), key=lambda entry: entry.stat().st_mtime)
+            for entry in saved[:max(0, len(saved) - MAX_IMAGES)]:
+                try:
+                    os.remove(entry.path)
+                except OSError:
+                    pass
+            temporary = "%s.%d" % (path, threading.get_ident())
+            with open(temporary, "wb") as handle:
+                handle.write(data)
+            os.replace(temporary, path)
+        for start, kind in ((b"\xff\xd8", "image/jpeg"), (b"\x89PNG", "image/png"), (b"RIFF", "image/webp"), (b"GIF8", "image/gif")):
+            if data.startswith(start):
+                return data, kind
+        raise ApiError(502, "Image illisible.")
+
+    def dsm_check(self, body):
+        port = body.get("port")
+        return dict(zip(("user", "reason"), self.dsm_sessions.check(
+            as_text(body.get("cookie"), "Session", 8000), as_text(body.get("token"), "Jeton", 500),
+            as_text(body.get("ip"), "Adresse", 200), as_int(port, "Port", 1, 65535) if port else 0)))
+
     def search_catalog(self, query):
         where, args = ["1=1"], []
         search_filter(query.get("q", ""), where, args)
@@ -655,6 +700,12 @@ class Handler(BaseHTTPRequestHandler):
             if url.path.startswith("/api/"):
                 body = self.read_body(method)
                 self.call(method, url.path[5:], dict(urllib.parse.parse_qsl(url.query)), body)
+            elif (method, url.path) == ("POST", "/dsm-check"):
+                body = self.read_body(method)
+                # Réservé à dsm_cgi.py ; un proxy inversé ajoute toujours cet en-tête.
+                if self.client_address[0] not in ("127.0.0.1", "::ffff:127.0.0.1") or self.headers.get("X-Forwarded-For"):
+                    raise ApiError(404, "Adresse inconnue.")
+                self.send_json(self.api.dsm_check(body))
             elif method == "GET":
                 self.serve_file(url.path)
             else:
@@ -712,6 +763,9 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "GET" and path == "export.csv":
             return self.send_bytes(api.export_csv().encode("utf-8"), "text/csv; charset=utf-8", extra={
                 "Content-Disposition": 'attachment; filename="inventaire-lego.csv"'})
+        elif method == "GET" and path == "image":
+            data, kind = api.image(query.get("num", ""))
+            return self.send_bytes(data, kind, extra={"Cache-Control": "private, max-age=2592000"})
         elif method == "GET" and path == "set":
             with api.store.connect() as db:
                 result = one_set(db, query.get("num", ""))

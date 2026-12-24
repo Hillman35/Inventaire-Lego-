@@ -19,19 +19,22 @@ def add(tar, name, data, mode=0o644):
     tar.addfile(info, io.BytesIO(data))
 
 
-def add_tree(tar, folder, prefix="", mode=0o644):
+def add_tree(tar, folder, prefix="", mode=0o644, replace=None):
     for base, dirs, files in os.walk(folder):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         rel = os.path.relpath(base, folder)
         inner = prefix if rel == "." else prefix + rel + "/"
-        if inner:
+        if inner and rel != ".":
             info = tarfile.TarInfo(inner.rstrip("/"))
             info.type, info.mode, info.mtime = tarfile.DIRTYPE, 0o755, 1767225600
             info.uname = info.gname = "root"
             tar.addfile(info)
         for name in sorted(files):
             with open(os.path.join(base, name), "rb") as handle:
-                add(tar, inner + name, handle.read(), mode)
+                data = handle.read()
+            if replace:
+                data = replace(name, data)
+            add(tar, inner + name, data, 0o755 if name.endswith(".cgi") else mode)
 
 
 def read(*path):
@@ -44,9 +47,17 @@ def main():
     os.makedirs(out, exist_ok=True)
     version = re.search(r'^VERSION = "([\d.]+)"', read("src", "server.py").decode(), re.M).group(1) + "-" + BUILD
 
+    def versioned(name, data):
+        """Une adresse par version : le navigateur ne ressort pas les anciens fichiers."""
+        if name != "index.html":
+            return data
+        return re.sub(rb'"((?:app|style|vendor/zxing_reader)\.(?:js|css))"', rb'"\1?v=' + version.encode() + b'"', data)
+
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as tar:
-        add_tree(tar, os.path.join(ROOT, "src"))
+        add_tree(tar, os.path.join(ROOT, "src"), replace=versioned)
+        # DSM sert lui-même la page depuis « ui », pour QuickConnect.
+        add_tree(tar, os.path.join(ROOT, "src", "web"), "ui/", replace=versioned)
     payload = gzip.compress(raw.getvalue(), 9, mtime=0)
     info = read("spk", "INFO.in").decode().replace("@VERSION@", version).replace(
         "@CHECKSUM@", hashlib.md5(payload).hexdigest())

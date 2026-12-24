@@ -14,12 +14,18 @@ Il faut DSM 7.0 ou plus récent. Le paquet convient à tous les processeurs.
 1. Dans DSM, ouvre **Centre de paquets**, puis **Installation manuelle**.
 2. Choisis le fichier `inventaire-lego-…-noarch.spk`.
 3. DSM signale un éditeur inconnu, car le paquet n'est pas signé par Synology. Accepte, puis termine l'installation.
-4. Ouvre **Inventaire LEGO** depuis le menu principal de DSM, ou `http://ADRESSE-DU-NAS:8380`.
+4. Ouvre **Inventaire LEGO** depuis le menu principal de DSM. Sur ton réseau, `http://ADRESSE-DU-NAS:8380` marche aussi, sans connexion.
 5. Crée les profils. Le catalogue se télécharge tout seul au premier démarrage.
 
 Si le pare-feu de DSM est actif, autorise les ports 8380 et 8381 pour le réseau local.
 
 Si le paquet refuse de démarrer parce que Python est introuvable, installe **Python 3.9** depuis le Centre de paquets, puis relance-le.
+
+## À distance, par QuickConnect
+
+Ouvre DSM avec ton adresse QuickConnect, connecte-toi, puis lance **Inventaire LEGO** depuis le menu principal. L'application s'affiche dans une fenêtre de DSM, à la même adresse que lui : QuickConnect la relaie donc comme le reste. Tout utilisateur connecté à DSM y a accès.
+
+Cette adresse est sécurisée : la caméra du téléphone y fonctionne sans avertissement.
 
 ## Scanner
 
@@ -33,9 +39,7 @@ Dans **Scanner**, choisis un nom pour que chaque bip ajoute le set directement c
 
 ### Caméra du téléphone
 
-Les navigateurs n'ouvrent la caméra que sur une adresse sécurisée : `https://ADRESSE-DU-NAS:8381`. Le certificat est créé par le NAS lui-même, donc un avertissement s'affiche la première fois. Choisis « Avancé », puis continue.
-
-Pour ne plus avoir d'avertissement, utilise un nom de domaine avec certificat Let's Encrypt et un proxy inversé DSM (**Panneau de configuration > Portail de connexion > Avancé**) vers `http://localhost:8380`.
+Les navigateurs n'ouvrent la caméra que sur une adresse sécurisée : QuickConnect, ou `https://ADRESSE-DU-NAS:8381` sur ton réseau. Le certificat est créé par le NAS lui-même, donc un avertissement s'affiche la première fois. Choisis « Avancé », puis continue.
 
 Sans HTTPS, « Prendre le code en photo » fonctionne quand même.
 
@@ -56,7 +60,7 @@ Exporte l'inventaire en CSV (**Profils > Sauvegarde**) avant de désinstaller le
 
 ## Sécurité
 
-Sans code d'accès, toute personne connectée au réseau local peut ouvrir et modifier l'inventaire. Définis un code dans **Profils** avant de rendre l'application accessible depuis Internet.
+Dans DSM et par QuickConnect, il faut être connecté à DSM. Par l'adresse directe (ports 8380 et 8381), toute personne connectée au réseau local peut ouvrir et modifier l'inventaire, sauf si tu définis un code dans **Profils**. N'ouvre pas ces ports sur ta box.
 
 Code oublié, en SSH sur le NAS :
 
@@ -71,9 +75,11 @@ Le serveur n'utilise que la bibliothèque standard de Python 3.8. L'interface n'
 ```sh
 python3 src/server.py --data /tmp/lego     # lancer en local
 python3 -m unittest discover tests         # tester
-python3 build.py                           # construire dist/*.spk
+python3 build.py paquets                   # construire le paquet
 python3 tools/make_icons.py                # redessiner le logo
 ```
+
+`tests/fake_dsm.py` imite DSM pour essayer la fenêtre et `api.cgi` sans NAS.
 
 Pour publier une version, augmente `VERSION` dans `src/server.py`.
 

@@ -10,6 +10,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "src")]
+import fake_dsm  # noqa: E402
 import fakes  # noqa: E402
 import server  # noqa: E402
 
@@ -153,6 +154,18 @@ class AppTest(unittest.TestCase):
         for _ in range(5):
             self.call("POST", "api/login", {"code": "faux"}, 403)
         self.call("POST", "api/login", {"code": "briques"}, 429)
+
+    def test_dsm_session(self):
+        fake = fake_dsm.ThreadingHTTPServer(("127.0.0.1", 0), fake_dsm.Dsm)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        server.Handler.api.dsm_sessions = server.dsm.Sessions(["http://127.0.0.1:%d" % fake.server_port])
+        good = {"cookie": "id=bonne", "token": "jeton", "ip": "", "port": ""}
+        self.assertEqual(self.call("POST", "dsm-check", good)["user"], "hillman")
+        for change in ({"cookie": ""}, {"cookie": "id=autre"}, {"token": ""}):
+            self.assertEqual(self.call("POST", "dsm-check", dict(good, **change))["user"], "")
+        self.call("POST", "dsm-check", good, 404, {"X-Requested-With": "inventaire", "X-Forwarded-For": "1.2.3.4"})
+        fake.shutdown()
+        fake.server_close()
 
     def test_http_guards(self):
         self.call("POST", "api/profiles", {"name": "X", "color": "#000000"}, 403, headers={})
