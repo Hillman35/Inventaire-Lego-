@@ -191,6 +191,9 @@ class AppTest(unittest.TestCase):
         self.assertEqual([(p["num"], p["color"], p["quantity"], p["sets"]) for p in stock["parts"]][:2],
                          [("3001", "Noir", 14, ["75192-1"]), ("3626", "Rouge", 8, ["75192-1"])])
         self.assertEqual(stock["colors"][0], ["Noir", 14])
+        first = stock["parts"][0]
+        self.assertEqual([(s["set_num"], s["inside"]) for s in self.call("GET", "api/stock/sets?part=3001&color=%d" % first["color_id"])["sets"]], [("75192-1", 7)])
+        self.assertEqual(self.call("GET", "api/stock/sets?part=3001&color=%d&profile=999" % first["color_id"])["sets"], [])
         self.assertEqual([p["num"] for p in self.call("GET", "api/stock?color=Rouge&q=brick")["parts"]], ["3001"])
         self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "state": "incomplet"})
         stock = self.call("GET", "api/stock?profile=%d" % lea)

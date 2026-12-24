@@ -217,6 +217,16 @@ class Mocs:
             have[(self.pieces.mold(row["part"]), row["color"])] += row["quantity"]
         return have
 
+    def sets_with(self, part, color, profile):
+        """{set: nombre de fois où il contient cette pièce}, pour les mêmes sets que l'inventaire des pièces."""
+        if not self.pieces.usable():
+            return {}
+        with self.store.connect() as db:
+            nums = [r["set_num"] for r in db.execute(
+                "SELECT DISTINCT set_num FROM items WHERE state<>'incomplet' AND (?=0 OR profile_id=?)", (profile, profile))]
+        found = {num: self.pieces.flat(num, False).get((part, color), 0) for num in nums}
+        return {num: inside for num, inside in found.items() if inside}
+
     def inventory(self, query, page, profile, size=96):
         """Pièces issues des sets, ou en vrac si `source` vaut « vrac » : filtrées, triées et découpées en pages."""
         if not self.pieces.usable():

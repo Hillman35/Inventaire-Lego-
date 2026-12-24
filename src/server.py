@@ -37,8 +37,8 @@ import pieces
 import sources
 import update
 
-VERSION = "1.6.0"
-BUILD = "0007"      # augmente à chaque paquet publié
+VERSION = "1.7.0"
+BUILD = "0008"      # augmente à chaque paquet publié
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
 
@@ -608,6 +608,14 @@ class Api:
                 inner["name"] = row["name"] if row else inner["num"]
         return answer
 
+    def sets_with(self, query):
+        """Sets possédés qui contiennent une pièce ; `inside` est son nombre dans un exemplaire."""
+        found = self.mocs.sets_with(as_text(query.get("part"), "Pièce", 40, True), as_int(query.get("color"), "Couleur", -1, 100000),
+                                    as_int(query.get("profile") or 0, "Profil", 0, 2 ** 53))
+        with self.store.connect() as db:
+            sets = [dict(one_set(db, num), inside=inside) for num, inside in found.items()]
+        return {"sets": sorted(sets, key=lambda s: (-s["inside"], s["set_num"]))}
+
     def list_manuals(self, query):
         with self.store.connect() as db:
             num = one_set(db, query.get("num", ""))["set_num"]
@@ -1018,6 +1026,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("POST", "mocs"): lambda: api.create_moc(body),
                 ("GET", "stock"): lambda: api.mocs.inventory(query, as_int(query.get("page", 0), "Page", 0, 100000),
                                                              as_int(query.get("profile") or 0, "Profil", 0, 2 ** 53)),
+                ("GET", "stock/sets"): lambda: api.sets_with(query),
                 ("GET", "part-search"): lambda: api.mocs.find_parts(as_text(query.get("q"), "Recherche", 80, True)),
                 ("GET", "part-colors"): lambda: api.mocs.part_colors(query.get("part", "")),
                 ("PUT", "loose"): lambda: api.mocs.put_loose(

@@ -64,7 +64,7 @@ Les listes se copient sur le NAS au premier démarrage, en une minute ou deux, p
 
 L'onglet **Pièces** a deux parties :
 
-- **Issues des sets** additionne les pièces de tous les sets possédés, avec les figurines et selon le nombre d'exemplaires. Un set marqué incomplet n'est pas compté, les pièces de rechange non plus.
+- **Issues des sets** additionne les pièces de tous les sets possédés, avec les figurines et selon le nombre d'exemplaires. Un set marqué incomplet n'est pas compté, les pièces de rechange non plus. Clique sur un numéro de set pour ouvrir sa fiche, ou sur « de plus » pour voir tous les sets qui contiennent la pièce.
 - **En vrac** contient les pièces ajoutées à la main. Clique sur **Ajouter des pièces**, tape le numéro moulé sous la pièce ou un nom (« brique 2x4 »), choisis la couleur, puis la quantité par personne. Une liste « Rebrickable CSV » ou « BrickLink XML » peut aussi être importée.
 
 ## MOC

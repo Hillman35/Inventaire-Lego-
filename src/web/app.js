@@ -346,6 +346,12 @@ const partTile = (p, ...extra) => h("div", { class: "part" }, partPhoto(p.img), 
 const listsWait = () => h("div", { class: "panel empty" }, h("p", {}, "Les listes de pièces se copient sur le NAS. Elles seront prêtes dans une minute ou deux."));
 /** Redessine la page un peu plus tard, si elle est toujours ouverte. */
 const later = (id, ms = 4000) => setTimeout(() => { if (id === view && !sheet.open) route(); }, ms);
+/** Tous les sets possédés qui contiennent cette pièce. */
+const setsWith = (p, profile, onchange) => attempt(async () => {
+  const { sets } = await api("GET", "stock/sets?" + params({ part: p.num, color: p.color_id, profile }));
+  showSheet([h("div", {}, h("p", { class: "muted small num" }, `${p.num} · ${p.color}`), h("h1", {}, p.name)), h("p", { class: "muted" }, `Dans ${plural(sets.length, "set", "sets")}`),
+    ...hitList(sets, null, (s) => `${plural(s.inside, "pièce", "pièces")} par exemplaire`, onchange)]);
+});
 async function viewStock(id, tab) {
   const loose = tab === "vrac";
   const f = { source: loose ? tab : "", profile: savedProfile(), q: "", color: "", sort: memo.get("stocksort"), page: 0 };
@@ -366,7 +372,9 @@ async function viewStock(id, tab) {
       const tiles = r.parts.map((p) => partTile(p, h("b", { class: "num" }, `×${nf.format(p.quantity)}`), loose
         ? [h("span", { class: "tags" }, p.owners.map((o) => { const who = profileOf(o.profile_id); return who && h("span", { class: "tag", style: tint(who.color) }, `${who.name} ×${nf.format(o.quantity)}`); })),
           h("button", { type: "button", class: "linkish small", "aria-label": `Modifier la quantité : ${p.name}, ${p.color}`, onclick: () => looseSheet(p) }, "Modifier")]
-        : h("span", { class: "small muted num" }, "Dans " + p.sets.slice(0, 3).map(shortNum).join(", ") + (p.sets.length > 3 ? ` et ${p.sets.length - 3} de plus` : ""))));
+        : h("span", { class: "small muted num" }, "Dans ", p.sets.slice(0, 3).flatMap((num, i) => [i ? ", " : "",
+          h("button", { type: "button", class: "linkish inline", "aria-label": `Ouvrir le set ${shortNum(num)}`, onclick: () => attempt(async () => openSet(await api("GET", "set?" + params({ num })), null, load)) }, shortNum(num))]),
+        p.sets.length > 3 ? [" et ", h("button", { type: "button", class: "linkish inline", "aria-label": `Voir les ${p.sets.length} sets qui contiennent : ${p.name}, ${p.color}`, onclick: () => setsWith(p, f.profile, load) }, `${p.sets.length - 3} de plus`)] : null)));
       if (append) grid.append(...tiles); else grid.replaceChildren(...tiles);
       more.hidden = !r.more;
       const notes = [r.incomplete ? `${plural(r.incomplete, "set marqué incomplet n'est pas compté", "sets marqués incomplets ne sont pas comptés")}.` : "",
@@ -881,9 +889,10 @@ async function viewScanner(id) {
     await new Promise((r) => setTimeout(r, 140));
   }
 }
-function hitList(sets, scan) {
-  return sets.map((s) => h("button", { type: "button", class: "hit", onclick: () => openSet(s, scan) }, picture(s),
-    h("span", {}, h("span", { class: "small muted num" }, [shortNum(s.set_num), s.year].filter(Boolean).join(" · ")), h("br"), s.name)));
+function hitList(sets, scan, below, onchange) {
+  return sets.map((s) => h("button", { type: "button", class: "hit", onclick: () => openSet(s, scan, onchange) }, picture(s),
+    h("span", {}, h("span", { class: "small muted num" }, [shortNum(s.set_num), s.year].filter(Boolean).join(" · ")), h("br"), s.name,
+      below ? [h("br"), h("span", { class: "small muted num" }, below(s))] : null)));
 }
 function unknownCode(r, scan) {
   const input = h("input", { class: "grow", required: true, "aria-label": "Numéro ou nom du set", placeholder: "Ex. 75192", autocomplete: "off" });

@@ -1,7 +1,7 @@
 {
-  "version": "1.6.0-0007",
-  "file": "inventaire-lego-1.6.0-0007-noarch.spk",
-  "md5": "3efc22ff7dd6da56f10e0a4c4d40706c",
+  "version": "1.7.0-0008",
+  "file": "inventaire-lego-1.7.0-0008-noarch.spk",
+  "md5": "1ecb660e757c619ce3e1213c1ecc9a06",
   "size": 1136640,
-  "changelog": "Onglet MOC : photo, notice, pièces manquantes et liste d'achat BrickLink. Onglet Pièces : celles de tes sets, et celles en vrac."
+  "changelog": "Pièces : clique sur un numéro de set pour ouvrir sa fiche, ou sur « de plus » pour voir tous les sets qui contiennent la pièce."
 }
