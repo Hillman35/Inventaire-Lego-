@@ -32,12 +32,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import dsm
 import manuals
+import mocs
 import pieces
 import sources
 import update
 
-VERSION = "1.5.0"
-BUILD = "0006"      # augmente à chaque paquet publié
+VERSION = "1.6.0"
+BUILD = "0007"      # augmente à chaque paquet publié
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
 
@@ -391,6 +392,7 @@ class Api:
         self.dsm_sessions = dsm.Sessions()
         self.manuals = manuals.Manuals()
         self.pieces = pieces.Pieces(os.path.dirname(store.path), lambda: CATALOG_URL, USER_AGENT)
+        self.mocs = mocs.Mocs(store, get_setting, self.pieces)
         self.updates = update.Updates(VERSION + "-" + BUILD)
         self.barcodes = sources.Barcodes(store, (get_setting, put_setting), normalize_code, certain_set)
         catalog.after_weekly = self.scan_barcodes
@@ -464,7 +466,7 @@ class Api:
                 "FROM items i JOIN sets s ON s.set_num=i.set_num").fetchone()
             return {"version": VERSION, "update": self.updates.waiting(), "profiles": profiles, "total": dict(total),
                     "catalog": self.catalog.status(db), "https_port": self.ports.get("https"),
-                    "has_code": bool(get_setting(db, "access_code"))}
+                    "rebrickable": bool(get_setting(db, "rebrickable_key")), "has_code": bool(get_setting(db, "access_code"))}
 
     def save_profile(self, body, profile_id=None):
         name = as_text(body.get("name"), "Nom", 30, True)
@@ -554,7 +556,7 @@ class Api:
         return self.kept_image(url, "images", MAX_IMAGES)
 
     def part_image(self, path):
-        if not re.fullmatch(r"(parts|sets)(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+\.(jpg|jpeg|png|webp|gif)", path):
+        if not re.fullmatch(r"(parts|sets|mocs|thumbs)(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+\.(jpg|jpeg|png|webp|gif)", path):
             raise ApiError(404, "Pas d'image.")
         return self.kept_image(pieces.MEDIA + path, "images-pieces", MAX_PART_IMAGES)
 
@@ -718,7 +720,7 @@ class Api:
     def sources(self):
         with self.store.connect() as db:
             return dict(self.barcodes.status(db), catalog=self.catalog.status(db), upc=dict(UPC_STATE),
-                        pieces=self.pieces.status())
+                        pieces=self.pieces.status(), rebrickable_key=bool(get_setting(db, "rebrickable_key")))
 
     def scan_source(self, body):
         """`all` lit le catalogue, puis les codes-barres à la suite, et les pièces en même temps."""
@@ -745,6 +747,66 @@ class Api:
             put_setting(db, "brickset_error", "")
         if key:
             self.barcodes.start(["brickset"])
+        return {"ok": True}
+
+    # -- MOC ---------------------------------------------------------------
+    @staticmethod
+    def moc_fields(body):
+        fields = {k: as_text(body.get(k), label, limit) for k, label, limit in (
+            ("name", "Nom", 120), ("designer", "Créateur", 80), ("url", "Adresse", 400), ("img_url", "Image", 400), ("base_set", "Set", 30))
+            if k in body}
+        if fields.get("url") and not re.match(r"https?://", fields["url"]):
+            raise ApiError(400, "L'adresse doit commencer par https://")
+        if fields.get("img_url") and not fields["img_url"].startswith(IMAGE_HOST):
+            fields["img_url"] = ""
+        if fields.get("url"):
+            fields["num"], designer, name = mocs.about_url(fields["url"])
+            fields["designer"] = fields.get("designer") or designer[:80]
+            fields["name"] = fields.get("name") or name[:120]
+        if "name" in fields and not fields["name"]:
+            raise ApiError(400, "Donne un nom au MOC, ou colle l'adresse de sa page Rebrickable.")
+        if "num_parts" in body:
+            fields["num_parts"] = as_int(body["num_parts"] or 0, "Nombre de pièces", 0, 1000000)
+        if "profile_id" in body:
+            fields["profile_id"] = as_int(body["profile_id"], "Profil", 1, 2 ** 53) if body["profile_id"] else None
+        if "built" in body:
+            fields["built"] = 1 if body["built"] else 0
+        return fields
+
+    def create_moc(self, body):
+        return self.mocs.save(dict({"name": ""}, **self.moc_fields(dict({"name": ""}, **body))))
+
+    def moc_action(self, method, moc_id, action, body):
+        if method == "DELETE" and not action:
+            return self.mocs.delete(moc_id)
+        if method == "PUT" and not action:
+            fields = self.moc_fields(body)
+            return self.mocs.save(fields, moc_id) if fields else {"id": moc_id}
+        if method == "PUT" and action == "parts":
+            return self.mocs.import_parts(moc_id, as_text(body.get("text"), "Fichier", 4 << 20, True))
+        if method == "PUT" and action == "file":
+            return self.mocs.receive(moc_id, body.get("kind"), as_int(body.get("offset"), "Position", 0, 2 ** 40),
+                                     as_int(body.get("total"), "Taille", 1, 2 ** 40), body.get("data"))
+        raise ApiError(404, "Adresse inconnue.")
+
+    def moc_file(self, query):
+        """(chemin, nom du fichier) de la photo ou de la notice."""
+        moc_id, kind = as_int(query.get("id"), "MOC", 1, 2 ** 53), query.get("kind")
+        with self.store.connect() as db:
+            row = self.mocs.row(db, moc_id)
+        path = self.mocs.path(moc_id, "pdf" if kind == "pdf" else "photo")
+        if not os.path.isfile(path):
+            raise ApiError(404, "Fichier absent.")
+        return path, "Notice %s.pdf" % re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", row["name"])).strip()
+
+    def set_rebrickable_key(self, body):
+        key = as_text(body.get("key"), "Clé", 100)
+        if key and not re.fullmatch(r"[\w-]+", key):
+            raise ApiError(400, "Cette clé contient des caractères inattendus.")
+        self.mocs.set_key(key)
+        with self.store.write_lock, self.store.connect() as db:
+            put_setting(db, "rebrickable_key", key)
+        self.mocs.error = ""
         return {"ok": True}
 
     # -- import et export --------------------------------------------------
@@ -862,6 +924,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(405, "Méthode refusée.")
         except ApiError as exc:
             self.send_json({"error": exc.message}, exc.status)
+        except mocs.MocError as exc:
+            self.send_json({"error": str(exc)}, 400)
         except (ConnectionError, socket.timeout, ssl.SSLError):
             self.close_connection = True
         except Exception:
@@ -909,13 +973,24 @@ class Handler(BaseHTTPRequestHandler):
         if api.locked(self.session_token()):
             raise ApiError(401, "Code d'accès demandé.")
         profile = re.fullmatch(r"profiles/(\d{1,15})", path)
-        if profile and method == "PUT":
+        moc = re.fullmatch(r"mocs/(\d{1,15})(?:/(parts|file))?", path)
+        scope = as_int(query.get("profile") or 0, "Profil", 0, 2 ** 53) if path.startswith("moc") else 0
+        if moc and method != "GET":
+            result = api.moc_action(method, int(moc.group(1)), moc.group(2), body)
+        elif moc:
+            result = api.mocs.one(int(moc.group(1)), scope)
+        elif method == "GET" and path == "moc-file":
+            return self.send_moc_file(*api.moc_file(query))
+        elif profile and method == "PUT":
             result = api.save_profile(body, int(profile.group(1)))
         elif profile and method == "DELETE":
             result = api.delete_profile(int(profile.group(1)))
         elif method == "GET" and path == "export.csv":
             return self.send_bytes(api.export_csv().encode("utf-8"), "text/csv; charset=utf-8", extra={
                 "Content-Disposition": 'attachment; filename="inventaire-lego.csv"'})
+        elif method == "GET" and path == "loose.csv":
+            return self.send_bytes(api.mocs.export_loose(as_int(query.get("profile") or 0, "Profil", 0, 2 ** 53)).encode("utf-8"),
+                                   "text/csv; charset=utf-8", extra={"Content-Disposition": 'attachment; filename="pieces-en-vrac.csv"'})
         elif method == "GET" and path == "image":
             data, kind = api.image(query.get("num", ""))
             return self.send_bytes(data, kind, extra={"Cache-Control": "private, max-age=2592000"})
@@ -938,6 +1013,20 @@ class Handler(BaseHTTPRequestHandler):
                 ("GET", "sources"): api.sources,
                 ("POST", "sources/scan"): lambda: api.scan_source(body),
                 ("PUT", "sources/brickset-key"): lambda: api.set_brickset_key(body),
+                ("PUT", "sources/rebrickable-key"): lambda: api.set_rebrickable_key(body),
+                ("GET", "mocs"): lambda: api.mocs.all(scope),
+                ("POST", "mocs"): lambda: api.create_moc(body),
+                ("GET", "stock"): lambda: api.mocs.inventory(query, as_int(query.get("page", 0), "Page", 0, 100000),
+                                                             as_int(query.get("profile") or 0, "Profil", 0, 2 ** 53)),
+                ("GET", "part-search"): lambda: api.mocs.find_parts(as_text(query.get("q"), "Recherche", 80, True)),
+                ("GET", "part-colors"): lambda: api.mocs.part_colors(query.get("part", "")),
+                ("PUT", "loose"): lambda: api.mocs.put_loose(
+                    as_int(body.get("profile_id"), "Profil", 1, 2 ** 53), as_text(body.get("part"), "Pièce", 40, True),
+                    as_int(body.get("color"), "Couleur", -1, 100000), as_int(body.get("delta"), "Quantité", -100000, 100000)),
+                ("POST", "loose/import"): lambda: api.mocs.add_loose(
+                    as_int(body.get("profile_id"), "Profil", 1, 2 ** 53), mocs.read_list(as_text(body.get("text"), "Fichier", 4 << 20, True))),
+                ("GET", "moc-ideas"): lambda: api.mocs.ideas("retry" in query),
+                ("GET", "moc-shopping"): lambda: api.mocs.shopping(as_int(query.get("id"), "MOC", 1, 2 ** 53), scope),
                 ("GET", "update"): lambda: api.updates.view("force" in query),
                 ("POST", "profiles"): lambda: api.save_profile(body),
                 ("PUT", "items"): lambda: api.put_item(body),
@@ -951,24 +1040,36 @@ class Handler(BaseHTTPRequestHandler):
             result = routes[(method, path)]()
         self.send_json(result)
 
+    def send_moc_file(self, path, name):
+        with open(path, "rb") as handle:
+            if path.endswith(".photo"):
+                data = handle.read()
+                kind = "image/png" if data.startswith(b"\x89PNG") else "image/webp" if data.startswith(b"RIFF") else \
+                    "image/gif" if data.startswith(b"GIF8") else "image/jpeg"
+                return self.send_bytes(data, kind, extra={"Cache-Control": "private, max-age=2592000"})
+            self.send_pdf(handle, name, os.fstat(handle.fileno()).st_size)
+
     def send_manual(self, answer, name):
-        """Recopie le PDF au fur et à mesure : une notice peut peser plusieurs centaines de Mo."""
         with answer:
-            self.send_response(200)
-            self.send_header("Content-Type", "application/pdf")
-            self.send_header("Content-Disposition", "attachment; filename=\"notice.pdf\"; filename*=UTF-8''"
-                             + urllib.parse.quote(name))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Cache-Control", "no-store")
-            if answer.headers.get("Content-Length"):
-                self.send_header("Content-Length", answer.headers["Content-Length"])
-            self.send_header("Connection", "close")
-            self.close_connection = True
-            self.end_headers()
-            try:
-                shutil.copyfileobj(answer, self.wfile, 1 << 18)
-            except OSError as exc:      # l'en-tête est parti : couper, plutôt qu'écrire une erreur dans le PDF
-                log.info("Notice interrompue : %s", exc)
+            self.send_pdf(answer, name, answer.headers.get("Content-Length"))
+
+    def send_pdf(self, source, name, size):
+        """Recopie le PDF au fur et à mesure : une notice peut peser plusieurs centaines de Mo."""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Disposition", "attachment; filename=\"notice.pdf\"; filename*=UTF-8''"
+                         + urllib.parse.quote(name))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        if size:
+            self.send_header("Content-Length", str(size))
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+        try:
+            shutil.copyfileobj(source, self.wfile, 1 << 18)
+        except OSError as exc:      # l'en-tête est parti : couper, plutôt qu'écrire une erreur dans le PDF
+            log.info("Notice interrompue : %s", exc)
 
     def serve_file(self, path):
         name = urllib.parse.unquote(path).lstrip("/") or "index.html"

@@ -1,7 +1,7 @@
 {
-  "version": "1.5.0-0006",
-  "file": "inventaire-lego-1.5.0-0006-noarch.spk",
-  "md5": "4e64127dfc9b2d49f9e5473d9eb4f6d2",
-  "size": 1116160,
-  "changelog": "Deux onglets, Mes sets LEGO et Sets LEGO. Parcours tous les sets par thème et ajoute-les directement à un profil."
+  "version": "1.6.0-0007",
+  "file": "inventaire-lego-1.6.0-0007-noarch.spk",
+  "md5": "3efc22ff7dd6da56f10e0a4c4d40706c",
+  "size": 1136640,
+  "changelog": "Onglet MOC : photo, notice, pièces manquantes et liste d'achat BrickLink. Onglet Pièces : celles de tes sets, et celles en vrac."
 }

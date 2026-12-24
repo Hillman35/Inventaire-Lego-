@@ -17,12 +17,15 @@ import threading
 import time
 import urllib.request
 import zlib
+from collections import Counter
 from contextlib import closing
+
+import bricklink
 
 MEDIA = "https://cdn.rebrickable.com/media/"
 MAX_AGE = 7 * 86400
 MAX_FILE = 200 << 20
-FORMAT = 2      # augmente quand la base change de forme : l'ancienne est alors recopiée
+FORMAT = 3      # augmente quand la base change de forme : l'ancienne est alors recopiée
 
 log = logging.getLogger("inventaire")
 
@@ -34,6 +37,8 @@ CREATE TABLE subsets(inventory INTEGER NOT NULL, num TEXT NOT NULL, quantity INT
 CREATE TABLE parts(num TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE minifigs(num TEXT PRIMARY KEY, name TEXT NOT NULL, parts INTEGER NOT NULL, img TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE elements(part TEXT NOT NULL, color INTEGER NOT NULL, id INTEGER NOT NULL, PRIMARY KEY(part, color)) WITHOUT ROWID;
+CREATE TABLE images(part TEXT NOT NULL, color INTEGER NOT NULL, img TEXT NOT NULL, PRIMARY KEY(part, color)) WITHOUT ROWID;
+CREATE TABLE molds(part TEXT PRIMARY KEY, mold TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE colors(id INTEGER PRIMARY KEY, name TEXT NOT NULL, rgb TEXT NOT NULL, trans INTEGER NOT NULL);
 """
 
@@ -62,6 +67,13 @@ COLORS = {
 }
 
 
+# Mots français courants, pour chercher dans les noms anglais de Rebrickable.
+WORDS = {"brique": "brick", "plaque": "plate", "tuile": "tile", "roue": "wheel", "pneu": "tyre", "porte": "door", "fenetre": "window",
+         "axe": "axle", "engrenage": "gear", "arche": "arch", "rond": "round", "ronde": "round", "pente": "sloped", "tete": "head",
+         "cheveux": "hair", "casque": "helmet", "charniere": "hinge", "poutre": "beam", "vitre": "glass", "plante": "plant", "arbre": "tree",
+         "fleur": "flower", "drapeau": "flag", "cone": "cone", "cylindre": "cylinder", "autocollants": "sticker"}
+
+
 def short(url):
     return url[len(MEDIA):] if url.startswith(MEDIA) else ""
 
@@ -69,9 +81,9 @@ def short(url):
 def shop_code(num, name, element, img):
     """Ce qu'il faut chercher sur BrickLink. Le numéro d'élément LEGO désigne une pièce dans une couleur,
     alors que les numéros de pièces et de couleurs de Rebrickable ne sont pas toujours ceux de BrickLink."""
-    sheet = re.match(r"Sticker Sheet for Set (\w+)-1\b", name)
+    sheet = bricklink.sticker_sheet(name)
     if sheet:
-        return sheet.group(1) + "stk01"
+        return sheet
     shown = re.fullmatch(r"parts/elements/(\d+)\.\w+", img)
     return shown.group(1) if shown else str(element or num)
 
@@ -86,6 +98,8 @@ class Pieces:
         self.running = False
         self.error = ""
         self.count = None
+        self.kept = {}          # contenus déjà lus, pour comparer beaucoup de sets
+        self.kept_at = 0
 
     def updated_at(self):
         try:
@@ -182,24 +196,124 @@ class Pieces:
             db.executemany("INSERT INTO elements VALUES(?,?,?) ON CONFLICT(part,color) DO UPDATE SET id=MAX(id,excluded.id)", (
                 (num, int(color), int(key))
                 for key, num, color in self.rows(folder, "elements", "element_id", "part_num", "color_id") if key.isdigit()))
+            parents = dict(self.molds_of(self.rows(folder, "part_relationships", "rel_type", "child_part_num", "parent_part_num")))
+            db.executemany("INSERT INTO molds VALUES(?,?)", parents.items())
             for table, name, column in (("figs", "inventory_minifigs", "fig_num"), ("subsets", "inventory_sets", "set_num")):
                 db.executemany("INSERT INTO %s VALUES(?,?,?)" % table, (
                     (int(key), num, int(quantity))
                     for key, num, quantity in self.rows(folder, name, "inventory_id", column, "quantity") if int(key) in kept))
             lines = self.rows(folder, "inventory_parts", "inventory_id", "part_num", "color_id", "quantity", "is_spare", "img_url")
-            found = 0
+            found, pictured = 0, set()
             for key, group in itertools.groupby(lines, key=lambda line: line[0]):
                 if int(key) not in kept:
                     continue
                 packed = [[num, int(color), int(quantity), int(spare.lower() in ("true", "t")), short(img)]
                           for _, num, color, quantity, spare, img in group]
                 db.execute("INSERT INTO lists VALUES(?,?)", (int(key), zlib.compress(json.dumps(packed).encode())))
+                for num, color, _, _, img in packed:
+                    if img and (num, color) not in pictured:
+                        pictured.add((num, color))
+                        db.execute("INSERT INTO images VALUES(?,?,?)", (num, color, img))
                 found += 1
             if not found:
                 raise ValueError("fichier vide")
             db.executescript("CREATE INDEX lists_key ON lists(inventory);CREATE INDEX figs_key ON figs(inventory);"
                              "CREATE INDEX subsets_key ON subsets(inventory);")
             db.commit()
+
+    @staticmethod
+    def molds_of(relations):
+        """Variantes d'un même moule (relation « M ») : chacune est ramenée à une seule pièce."""
+        parents = {child: parent for kind, child, parent in relations if kind == "M"}
+        for part in list(parents):
+            seen, last = {part}, parents[part]
+            while last in parents and last not in seen:
+                seen.add(last)
+                last = parents[last]
+            if last != part:
+                yield part, last
+
+    def usable(self):
+        return bool(self.updated_at()) and not self.outdated()
+
+    def fresh(self):
+        at = self.updated_at()
+        if at != self.kept_at:
+            with closing(self.connect()) as db:
+                molds = {r["part"]: r["mold"] for r in db.execute("SELECT * FROM molds")}
+            self.kept, self.kept_at = {"molds": molds}, at
+        return self.kept
+
+    def mold(self, part):
+        return self.fresh()["molds"].get(part, part)
+
+    def flat(self, num, by_mold=True):
+        """{(pièce, couleur): quantité} d'un set, figurines et sets inclus compris, sans les pièces de rechange."""
+        kept = self.fresh()
+        if (num, by_mold) not in kept:
+            with closing(self.connect()) as db:
+                kept[(num, by_mold)] = self.gather(db, num, by_mold, 0)
+        return kept[(num, by_mold)]
+
+    def gather(self, db, num, by_mold, depth):
+        total = Counter()
+        entry = db.execute("SELECT id FROM inventories WHERE num=?", (num,)).fetchone()
+        if not entry or depth > 3:
+            return total
+        for packed in db.execute("SELECT rows FROM lists WHERE inventory=?", (entry["id"],)):
+            for part, color, quantity, spare, _ in json.loads(zlib.decompress(packed["rows"])):
+                if not spare:
+                    total[(self.mold(part) if by_mold else part, color)] += quantity
+        for table in ("figs", "subsets"):
+            for inner in db.execute("SELECT num,quantity FROM %s WHERE inventory=?" % table, (entry["id"],)).fetchall():
+                for key, quantity in self.gather(db, inner["num"], by_mold, depth + 1).items():
+                    total[key] += quantity * inner["quantity"]
+        return total
+
+    def search(self, text, words):
+        """Pièces dont le numéro ou le nom correspond, les plus répandues d'abord. Un numéro d'élément donne aussi la couleur."""
+        with closing(self.connect()) as db:
+            element = db.execute("SELECT part,color FROM elements WHERE id=?", (int(text),)).fetchone() if re.fullmatch(r"\d{5,9}", text) else None
+            where, args = [], []
+            for word in words:
+                where.append("(' '||name LIKE ? ESCAPE '\\' OR num LIKE ? ESCAPE '\\')")
+                like = re.sub(r"([\\%_])", r"\\\1", WORDS.get(word, word))
+                args += ["%" + (" " if word.isdigit() or len(word) == 1 else "") + like + "%", like + "%"]
+            rows = db.execute(
+                "SELECT p.num,p.name,(SELECT COUNT(*) FROM images i WHERE i.part=p.num) AS colors,"
+                "(SELECT img FROM images i WHERE i.part=p.num LIMIT 1) AS img FROM parts p WHERE %s "
+                "ORDER BY p.num=? DESC,colors DESC,LENGTH(p.num),p.num LIMIT 24" % " AND ".join(where), args + [text]).fetchall() if where else []
+            found = [{"num": r["num"], "name": r["name"], "img": r["img"] or "", "color_id": None} for r in rows]
+            if element:
+                name = db.execute("SELECT name FROM parts WHERE num=?", (element["part"],)).fetchone()
+                img = db.execute("SELECT img FROM images WHERE part=? AND color=?", (element["part"], element["color"])).fetchone()
+                found.insert(0, {"num": element["part"], "name": name["name"] if name else element["part"], "img": img["img"] if img else "",
+                                 "color_id": element["color"]})
+        return found
+
+    def colors_of(self, part):
+        """Couleurs connues d'une pièce ; toutes les couleurs si Rebrickable n'en cite aucune."""
+        with closing(self.connect()) as db:
+            if not db.execute("SELECT 1 FROM parts WHERE num=?", (part,)).fetchone():
+                return []
+            rows = db.execute("SELECT c.id,c.name,c.rgb,COALESCE(i.img,'') AS img FROM colors c LEFT JOIN images i ON i.part=? AND i.color=c.id "
+                              "LEFT JOIN elements e ON e.part=? AND e.color=c.id WHERE i.img IS NOT NULL OR e.id IS NOT NULL ORDER BY c.name",
+                              (part, part)).fetchall() or db.execute("SELECT id,name,rgb,'' AS img FROM colors ORDER BY name").fetchall()
+            return [dict(r) for r in rows]
+
+    def describe(self, wanted):
+        """Nom, couleur, photo et recherche BrickLink de chaque (pièce, couleur)."""
+        result = []
+        with closing(self.connect()) as db:
+            colors = {r["id"]: r for r in db.execute("SELECT * FROM colors")}
+            for part, color in wanted:
+                name = db.execute("SELECT name FROM parts WHERE num=?", (part,)).fetchone()
+                img = db.execute("SELECT img FROM images WHERE part=? AND color=?", (part, color)).fetchone()
+                element = db.execute("SELECT id FROM elements WHERE part=? AND color=?", (part, color)).fetchone()
+                name, img, tone = name["name"] if name else part, img["img"] if img else "", colors.get(color)
+                result.append({"num": part, "name": name, "img": img, "color_id": color, "color": tone["name"] if tone else "",
+                               "rgb": tone["rgb"] if tone else "", "shop": shop_code(part, name, element and element["id"], img)})
+        return result
 
     def of(self, num):
         """Contenu d'un set ou d'une figurine ; None si Rebrickable n'en a pas la liste."""

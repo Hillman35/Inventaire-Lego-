@@ -24,6 +24,7 @@ PIECES = {
     "inventory_minifigs": "inventory_id,fig_num,quantity\n1,fig-000001,9\n2,fig-000001,1\n",
     "inventory_sets": "inventory_id,set_num,quantity\n4,75185-1,2\n",
     "elements": "element_id,part_num,color_id,design_id\n300121,3001,4,\n4100000,3001,4,\n300126,3001,0,\n",
+    "part_relationships": "rel_type,child_part_num,parent_part_num\nM,3001a,3001\nM,3001old,3001a\nP,3001pr1,3001\n",
     "inventory_parts": "inventory_id,part_num,color_id,quantity,is_spare,img_url\n1,3001,0,99,False,\n"
                        "2,3001,0,7,False," + IMG + "parts/elements/300126.jpg\n2,3001,4,3,False,\n2,3001,4,1,True,\n"
                        "2,9999,77,1,False,https://ailleurs.example/x.jpg\n3,3626,4,4,False,\n",
@@ -53,6 +54,19 @@ class Fake(BaseHTTPRequestHandler):
             return self.reply(gzip.compress(SETS.encode()))
         if path.startswith("/cat/") and path[5:-7] in PIECES:
             return self.reply(gzip.compress(PIECES[path[5:-7]].encode()))
+        if path.startswith("/rb/"):
+            if self.headers.get("Authorization") != "key bonne-cle":
+                return self.reply(b'{"detail":"Invalid token."}', 401)
+            Fake.asked.append(self.path)
+            if path == "/rb/parts/":
+                return self.reply(json.dumps({"next": None, "results": [
+                    {"part_num": "3001pr1", "name": "x", "external_ids": {"BrickLink": ["3001pb01"]}}, {"part_num": "3626", "external_ids": {}}]}).encode())
+            if path == "/rb/sets/75192-1/alternates/":
+                number = int(self.path.split("page=")[1].split("&")[0])
+                return self.reply(json.dumps({"next": "suite" if number == 1 else None, "results": [
+                    {"set_num": "MOC-%d" % number, "name": "Vaisseau %d" % number, "designer_name": "Ada", "num_parts": 9,
+                     "moc_url": "https://rebrickable.com/mocs/MOC-%d/Ada/vaisseau/" % number, "moc_img_url": IMG + "mocs/moc-%d.jpg" % number}]}).encode())
+            return self.reply(b'{"results":[]}', 200 if path == "/rb/colors/" else 404)
         if path == "/upc":
             code = self.path.split("upc=")[1]
             if code == "4290000000000":

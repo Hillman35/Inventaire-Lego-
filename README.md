@@ -5,6 +5,8 @@ Application web installée sur le NAS (paquet SPK) pour savoir quels sets LEGO p
 - Un profil par personne, avec son inventaire : quantité, état, note.
 - Ajout par scan : lecteur USB ou Bluetooth, caméra du téléphone, photo du code, ou numéro du set.
 - Tous les sets LEGO classés par thème, avec ajout direct, « possédés » et « manquants ».
+- MOC : photo, notice, pièces manquantes et liste d'achat BrickLink.
+- Inventaire des pièces : celles des sets, et celles en vrac.
 - Pièces de chaque set, avec photo, couleur et quantité, et notice PDF.
 - Export et import CSV, code d'accès facultatif.
 
@@ -58,6 +60,30 @@ La recherche accepte un nom en anglais, un numéro de pièce ou une couleur. Cer
 
 Les listes se copient sur le NAS au premier démarrage, en une minute ou deux, puis chaque semaine. Elles occupent environ 30 Mo.
 
+## Pièces
+
+L'onglet **Pièces** a deux parties :
+
+- **Issues des sets** additionne les pièces de tous les sets possédés, avec les figurines et selon le nombre d'exemplaires. Un set marqué incomplet n'est pas compté, les pièces de rechange non plus.
+- **En vrac** contient les pièces ajoutées à la main. Clique sur **Ajouter des pièces**, tape le numéro moulé sous la pièce ou un nom (« brique 2x4 »), choisis la couleur, puis la quantité par personne. Une liste « Rebrickable CSV » ou « BrickLink XML » peut aussi être importée.
+
+## MOC
+
+**Ajouter un MOC** demande l'adresse de sa page Rebrickable, ou juste un nom. Ajoute ensuite :
+
+- la **liste de pièces** : sur la page Rebrickable du MOC, connecte-toi, ouvre l'inventaire, exporte-le en « Rebrickable CSV », puis importe le fichier. Rebrickable ne donne pas cette liste aux applications, d'où cette étape ;
+- la **notice PDF** et une photo, si tu veux les garder sur le NAS. Un MOC payant s'achète chez son créateur.
+
+L'application compare le MOC avec tes sets et tes pièces en vrac, pour tout le monde ou une seule personne. Le calcul suppose les sets démontés et complets.
+
+### Acheter les pièces manquantes
+
+BrickLink ne permet pas à une autre application de remplir un panier. **Acheter les pièces manquantes** prépare donc une liste : copie-la, ouvre BrickLink, colle-la dans « Upload BrickLink XML format », puis achète le tout depuis ta Wanted List. Les pièces dont le numéro BrickLink n'est pas sûr sont listées à part.
+
+### Clé Rebrickable
+
+Facultative et gratuite, elle s'ajoute dans **Réglages > Bases LEGO**. Elle permet de trouver les MOC faisables avec un seul de tes sets, et les numéros BrickLink des pièces imprimées. Elle reste sur le NAS.
+
 ## Scanner
 
 ### Lecteur Inateck BCST-42 (ou tout lecteur en mode clavier)
@@ -90,9 +116,9 @@ Le code-barres d'une boîte ne contient pas le numéro du set. L'application che
 | Codes-barres copiés sur le NAS | [Brickset](https://brickset.com/) avec ta clé, et [Open Products Facts](https://world.openproductsfacts.org/) |
 | Codes-barres cherchés en ligne au moment du scan | Open Products Facts, puis [UPCitemdb](https://www.upcitemdb.com/) |
 
-LEGO ne publie pas de base de données ouverte. Seuls les codes scannés sont envoyés aux bases de codes-barres. L'inventaire reste sur le NAS, dans `/var/packages/inventaire-lego/var/inventaire.db`.
+LEGO ne publie pas de base de données ouverte. Seuls les codes scannés sont envoyés aux bases de codes-barres. L'inventaire reste sur le NAS, dans `/var/packages/inventaire-lego/var/inventaire.db`. Les photos et notices des MOC sont dans le dossier `mocs`, à côté.
 
-Exporte l'inventaire en CSV (**Réglages > Sauvegarde et accès**) avant de désinstaller le paquet.
+Exporte l'inventaire en CSV (**Réglages > Sauvegarde et accès**) avant de désinstaller le paquet. Ce fichier contient les sets. Les pièces en vrac s'exportent depuis leur page, et les MOC ne s'exportent pas.
 
 ## Sécurité
 

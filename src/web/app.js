@@ -199,7 +199,8 @@ function closeSheet() {
   if (sheet.open) sheet.close();
   if (fn) fn();
 }
-sheet.addEventListener("close", () => { const fn = onSheetClose; onSheetClose = null; if (fn) fn(); });
+// L'évènement arrive après coup : si une autre fiche s'est ouverte entre-temps, il ne la concerne pas.
+sheet.addEventListener("close", () => { if (sheet.open) return; const fn = onSheetClose; onSheetClose = null; if (fn) fn(); });
 sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); });
 
 /** `scan` : {code, after} du scan en cours ; le code est mémorisé avec l'ajout. */
@@ -307,11 +308,7 @@ async function viewParts(id, num) {
     if (waiting) setTimeout(() => { if (id === view) attempt(() => viewParts(id, num)); }, 4000);
     return;
   }
-  const tile = (p) => h("div", { class: "part" }, partPhoto(p.img), h("div", { class: "txt" }, h("b", { class: "num" }, `×${nf.format(p.quantity)}`),
-    p.color ? h("span", { class: "tone small" }, h("i", { style: { background: "#" + p.rgb } }), p.color) : null,
-    h("span", { class: "small" }, p.name),
-    h("a", { class: "small muted num", href: shop(p.num), title: "Chercher ce numéro sur BrickLink", ...away }, p.num),
-    h("a", { class: "small buy", href: shop(p.shop), "aria-label": `Acheter sur BrickLink : ${p.name}, ${p.color}`, ...away }, "Acheter sur BrickLink")));
+  const tile = (p) => partTile(p, h("b", { class: "num" }, `×${nf.format(p.quantity)}`));
   const inner = (x, hash, below) => h("a", { class: "part", href: hash }, x.img == null ? null : partPhoto(x.img),
     h("div", { class: "txt" }, h("b", { class: "num" }, `×${nf.format(x.quantity)}`), h("span", { class: "small" }, x.name), h("span", { class: "small muted num" }, below)));
   const block = (name, count, tiles) => (tiles.length ? [h("h2", {}, name, " ", h("span", { class: "muted num" }, nf.format(count))), h("div", { class: "grid parts" }, tiles)] : []);
@@ -338,6 +335,267 @@ async function viewParts(id, num) {
     h("select", { "aria-label": "Tri", onchange: (e) => { f.sort = e.target.value; memo.set("partsort", f.sort); draw(); } },
       [["color", "Par couleur"], ["quantity", "Par quantité"], ["name", "Par nom"]].map(([k, v]) => h("option", { value: k, selected: k === f.sort }, v)))), list);
   draw();
+}
+
+/* ---------- mes pièces ---------- */
+const partTile = (p, ...extra) => h("div", { class: "part" }, partPhoto(p.img), h("div", { class: "txt" }, ...extra,
+  p.color ? h("span", { class: "tone small" }, h("i", { style: { background: "#" + p.rgb } }), p.color) : null,
+  h("span", { class: "small" }, p.name),
+  h("a", { class: "small muted num", href: shop(p.num), title: "Chercher ce numéro sur BrickLink", ...away }, p.num),
+  h("a", { class: "small buy", href: shop(p.shop), "aria-label": `Acheter sur BrickLink : ${p.name}, ${p.color}`, ...away }, "Acheter sur BrickLink")));
+const listsWait = () => h("div", { class: "panel empty" }, h("p", {}, "Les listes de pièces se copient sur le NAS. Elles seront prêtes dans une minute ou deux."));
+/** Redessine la page un peu plus tard, si elle est toujours ouverte. */
+const later = (id, ms = 4000) => setTimeout(() => { if (id === view && !sheet.open) route(); }, ms);
+async function viewStock(id, tab) {
+  const loose = tab === "vrac";
+  const f = { source: loose ? tab : "", profile: savedProfile(), q: "", color: "", sort: memo.get("stocksort"), page: 0 };
+  const stats = h("div", { class: "stats num" }), grid = h("div", { class: "grid parts" }), list = h("div", { class: "stack" });
+  const colors = h("select", { "aria-label": "Couleur", onchange: (e) => { f.color = e.target.value; load(); } });
+  const more = h("button", { class: "btn plain", hidden: true, onclick: () => { f.page++; load(true); } }, "Afficher la suite");
+  let latest = 0;
+  async function load(append) {
+    if (!append) f.page = 0;
+    const turn = ++latest;
+    await attempt(async () => {
+      const r = await api("GET", "stock?" + params(f));
+      if (id !== view || turn !== latest) return;
+      if (!r.ready) { list.replaceChildren(listsWait()); return later(id); }
+      stats.replaceChildren(...[[r.total, "pièce", "pièces"], [r.lots, "référence", "références"], ...(loose ? [] : [[r.sets, "set compté", "sets comptés"]])]
+        .map(([n, one, many]) => h("div", {}, h("b", {}, nf.format(n)), h("span", { class: "muted small" }, n > 1 ? many : one))));
+      if (!append) colors.replaceChildren(h("option", { value: "" }, "Toutes les couleurs"), ...r.colors.map(([c, n]) => h("option", { value: c, selected: c === f.color }, `${c} (${nf.format(n)})`)));
+      const tiles = r.parts.map((p) => partTile(p, h("b", { class: "num" }, `×${nf.format(p.quantity)}`), loose
+        ? [h("span", { class: "tags" }, p.owners.map((o) => { const who = profileOf(o.profile_id); return who && h("span", { class: "tag", style: tint(who.color) }, `${who.name} ×${nf.format(o.quantity)}`); })),
+          h("button", { type: "button", class: "linkish small", "aria-label": `Modifier la quantité : ${p.name}, ${p.color}`, onclick: () => looseSheet(p) }, "Modifier")]
+        : h("span", { class: "small muted num" }, "Dans " + p.sets.slice(0, 3).map(shortNum).join(", ") + (p.sets.length > 3 ? ` et ${p.sets.length - 3} de plus` : ""))));
+      if (append) grid.append(...tiles); else grid.replaceChildren(...tiles);
+      more.hidden = !r.more;
+      const notes = [r.incomplete ? `${plural(r.incomplete, "set marqué incomplet n'est pas compté", "sets marqués incomplets ne sont pas comptés")}.` : "",
+        r.unknown ? `${plural(r.unknown, "set n'a pas de liste de pièces", "sets n'ont pas de liste de pièces")}.` : ""].filter(Boolean).join(" ");
+      list.replaceChildren(...[notes ? h("p", { class: "small muted" }, notes) : null, r.parts.length || append ? grid
+        : h("div", { class: "panel empty" }, h("h2", {}, r.total ? "Aucune pièce ne correspond à ce filtre" : "Aucune pièce pour l'instant"), r.total ? null : loose ? h("p", { class: "muted" }, "Ajoute ici les pièces qui ne viennent pas d'un set de ton inventaire.") : h("a", { class: "btn", href: "#/sets" }, "Parcourir les sets LEGO")), more].filter(Boolean));
+    });
+  }
+  main.replaceChildren(h("div", { class: "head" }, h("h1", {}, "Mes pièces"), loose ? h("button", { class: "btn", onclick: findPart }, "Ajouter des pièces") : null),
+    h("nav", { class: "tabs", "aria-label": "Mes pièces" }, h("a", { href: "#/stock", "aria-current": loose ? null : "page" }, "Issues des sets"), h("a", { href: "#/stock/vrac", "aria-current": loose ? "page" : null }, "En vrac")),
+    profileChips(f.profile, (p) => { f.profile = p; memo.set("profile", p); load(); }, "Tout le monde"), stats,
+    h("div", { class: "row" }, h("input", { class: "grow", type: "search", placeholder: "Nom en anglais, numéro ou couleur", "aria-label": "Chercher une pièce", oninput: debounce((e) => { f.q = e.target.value.trim(); load(); }, 250) }), colors,
+      h("select", { "aria-label": "Tri", onchange: (e) => { f.sort = e.target.value; memo.set("stocksort", f.sort); load(); } },
+        [["", "Par quantité"], ["color", "Par couleur"], ["name", "Par nom"]].map(([k, v]) => h("option", { value: k, selected: k === f.sort }, v)))), list, ...(loose ? [looseFiles(f)] : []));
+  await load();
+}
+/** Quantité en vrac d'une pièce dans une couleur, profil par profil. */
+function looseSheet(p) {
+  let changed = false, owners = p.owners || [];
+  const rows = h("div", { class: "stack" });
+  const save = (who, delta) => attempt(async () => {
+    ({ owners } = await api("PUT", "loose", { profile_id: who.id, part: p.num, color: p.color_id, delta }));
+    changed = true;
+    draw();
+  });
+  const draw = () => rows.replaceChildren(...app.profiles.map((who) => {
+    const own = (owners.find((o) => o.profile_id === who.id) || { quantity: 0 }).quantity;
+    const amount = h("input", { type: "number", class: "amount", inputmode: "numeric", min: 0, max: 100000, value: String(own), "aria-label": `Quantité chez ${who.name}`,
+      onchange: () => { const wanted = Math.min(100000, Math.max(0, Math.round(Number(amount.value) || 0))); if (wanted !== own) save(who, wanted - own); } });
+    return h("div", { class: "owner" }, h("span", { class: "tag", style: tint(who.color) }, who.name), h("div", { class: "step" },
+      h("button", { type: "button", disabled: !own, "aria-label": `Retirer une pièce à ${who.name}`, onclick: () => save(who, -1) }, "−"), amount,
+      h("button", { type: "button", "aria-label": `Ajouter une pièce à ${who.name}`, onclick: () => save(who, 1) }, "+")));
+  }));
+  draw();
+  showSheet([partPhoto(p.img), h("div", {}, h("p", { class: "muted small num" }, p.num), h("h1", {}, p.name), h("p", {}, p.color)), h("p", { class: "muted" }, "Nombre de pièces en vrac"), rows], () => { if (changed && location.hash.startsWith("#/stock")) route(); });
+}
+function findPart() {
+  const found = h("div", { class: "stack" });
+  let latest = 0;
+  const color = async (p) => {
+    const { colors } = await api("GET", "part-colors?" + params({ part: p.num }));
+    const all = await api("GET", "stock?" + params({ source: "vrac", q: p.num }));
+    const open = (c) => { closeSheet(); looseSheet({ num: p.num, name: p.name, img: c.img || p.img, color: c.name, color_id: c.id, owners: (all.parts || []).filter((x) => x.num === p.num && x.color_id === c.id).flatMap((x) => x.owners) }); };
+    const known = colors.find((c) => c.id === p.color_id);
+    if (known) return open(known);
+    closeSheet();
+    showSheet([h("div", {}, h("p", { class: "muted small num" }, p.num), h("h1", {}, p.name)), h("p", { class: "muted" }, "Quelle couleur ?"),
+      h("div", { class: "grid parts" }, colors.map((c) => h("button", { type: "button", class: "part pick", onclick: () => open(c) }, c.img ? partPhoto(c.img) : null, h("span", { class: "txt" }, h("span", { class: "tone small" }, h("i", { style: { background: "#" + c.rgb } }), c.name)))))]);
+  };
+  const look = async () => {
+    const q = input.value.trim(), turn = ++latest;
+    if (q.length < 3) return found.replaceChildren();
+    const { parts } = await api("GET", "part-search?" + params({ q }));
+    if (turn === latest) found.replaceChildren(...(parts.length ? parts.map((p) => h("button", { type: "button", class: "hit", onclick: () => attempt(() => color(p)) }, partPhoto(p.img), h("span", {}, h("span", { class: "small muted num" }, p.num), h("br"), p.name)))
+      : [h("p", { class: "muted" }, "Aucune pièce trouvée. Essaie le numéro moulé sous la pièce, ou un nom comme « brique 2x4 ».")]));
+  };
+  const input = h("input", { type: "search", placeholder: "Ex. 3001 ou brique 2x4", autocomplete: "off", oninput: debounce(() => attempt(look), 250) });
+  showSheet([h("h1", {}, "Ajouter des pièces"), h("form", { onsubmit: (e) => { e.preventDefault(); attempt(look); } }, h("label", {}, "Numéro moulé sous la pièce, ou nom", input)), found]);
+  input.focus();
+}
+function looseFiles(f) {
+  const who = h("select", { "aria-label": "Importer chez" }, app.profiles.map((p) => h("option", { value: p.id, selected: String(p.id) === f.profile }, `Importer chez ${p.name}`)));
+  const file = h("input", { type: "file", accept: ".csv,.xml,text/csv,text/xml", "aria-label": "Importer une liste de pièces", onchange: (e) => {
+    const chosen = e.target.files[0];
+    e.target.value = "";
+    if (chosen) attempt(async () => { const r = await api("POST", "loose/import", { profile_id: Number(who.value), text: await chosen.text() }); toast(`${plural(r.parts, "pièce ajoutée", "pièces ajoutées")}`); route(); });
+  } });
+  return h("details", { class: "panel" }, h("summary", {}, "Importer ou exporter une liste"), h("div", { class: "stack" },
+    h("p", { class: "small muted" }, "Formats acceptés : « Rebrickable CSV » et « BrickLink XML ». Les quantités s'ajoutent à celles déjà enregistrées."),
+    h("div", { class: "row" }, who, h("label", { class: "btn plain file" }, "Importer un fichier", file), h("a", { class: "btn plain", href: link("loose.csv?" + params({ profile: f.profile })), download: "pieces-en-vrac.csv" }, "Exporter en CSV"))));
+}
+
+/* ---------- MOC ---------- */
+const mocPhoto = (m) => (m.photo_at ? photoOf(link("moc-file?" + params({ kind: "photo", id: m.id, v: m.photo_at })))
+  : photo(m.img_url, "part-image?" + params({ path: m.img_url.replace("https://cdn.rebrickable.com/media/", "") })));
+const photoOf = (src) => h("div", { class: "pic" }, h("img", { src, alt: "" }));
+const share = (m) => (m.wanted ? Math.floor(m.found / m.wanted * 100) : 0);
+const verdict = (m) => (!m.wanted ? "Liste de pièces à ajouter" : m.found >= m.wanted ? "Tu as toutes les pièces" : `${share(m)} % des pièces, ${plural(m.wanted - m.found, "manque", "manquent")}`);
+const bar = (part) => h("div", { class: "bar", "aria-hidden": "true" }, h("i", { style: { width: `${part}%` } }));
+const mocTag = (m) => { const p = profileOf(m.profile_id); return p ? h("span", { class: "tag", style: tint(p.color) }, p.name) : null; };
+async function viewMocs(id, num) {
+  if (num) return viewMoc(id, num);
+  const f = { profile: savedProfile() }, mine = h("div", { class: "stack" }), ideas = h("div", { class: "stack" });
+  async function load() {
+    const r = await api("GET", "mocs?" + params(f));
+    if (id !== view) return;
+    mine.replaceChildren(...(r.mocs.length ? [r.ready ? null : listsWait(), h("div", { class: "grid" }, r.mocs.map((m) => h("a", { class: "card theme", href: "#/moc/" + m.id }, mocPhoto(m),
+      h("span", { class: "txt" }, m.num || m.designer ? h("span", { class: "small muted num" }, [m.num, m.designer].filter(Boolean).join(" · ")) : null, h("span", { class: "name" }, m.name),
+        r.ready ? h("span", { class: "small muted" }, verdict(m)) : null, mocTag(m) || m.built ? h("span", { class: "tags" }, mocTag(m), m.built ? h("span", { class: "tag done" }, "Construit") : null) : null))))].filter(Boolean)
+      : [h("div", { class: "panel empty" }, h("h2", {}, "Aucun MOC pour l'instant"), h("p", { class: "muted" }, "Un MOC est une création de fan, avec sa notice et ses pièces."), h("button", { class: "btn", onclick: () => mocForm() }, "Ajouter un MOC"))]));
+    if (r.mocs.length && !r.ready) later(id);
+  }
+  main.replaceChildren(h("div", { class: "head" }, h("h1", {}, "MOC"), h("button", { class: "btn", onclick: () => mocForm() }, "Ajouter un MOC")),
+    h("p", { class: "muted" }, "Compter les pièces de :"), profileChips(f.profile, (p) => { f.profile = p; memo.set("profile", p); attempt(load); }, "Tout le monde"), mine, ideas);
+  await load();
+  if (id === view) await mocIdeas(id, ideas);
+}
+async function mocIdeas(id, box, retry) {
+  const r = await api("GET", "moc-ideas" + (retry ? "?retry=1" : ""));
+  if (id !== view) return;
+  const title = h("h2", {}, "À construire avec un de tes sets");
+  if (!r.key) return box.replaceChildren(title, h("div", { class: "panel stack" }, h("p", {}, "Rebrickable connaît les MOC faisables avec les pièces d'un seul set. Il faut une clé gratuite, à ajouter une fois."),
+    h("div", {}, h("a", { class: "btn plain", href: "#/reglages/bases" }, "Ajouter la clé Rebrickable"))));
+  const names = new Map();
+  for (const m of r.ideas) for (const s of m.sets) names.set(s.set_num, s.name);
+  const grid = h("div", { class: "grid" }), more = h("button", { class: "btn plain", onclick: () => { shown += 48; draw(); } }, "Afficher la suite");
+  let shown = 48, only = "";
+  const card = (m) => {
+    const add = m.moc_id ? h("a", { class: "btn plain", href: "#/moc/" + m.moc_id }, "Dans mes MOC") : h("button", { class: "btn", "aria-label": `Ajouter ${m.name} à mes MOC`, onclick: (e) => { const b = e.currentTarget; b.disabled = true; attempt(async () => {
+      m.moc_id = (await api("POST", "mocs", { name: m.name, designer: m.designer, url: m.url, img_url: m.img_url, num_parts: m.num_parts, base_set: m.sets[0].set_num })).id;
+      toast(`${m.name} ajouté à tes MOC`); b.replaceWith(h("a", { class: "btn plain", href: "#/moc/" + m.moc_id }, "Dans mes MOC"));
+    }).then(() => { b.disabled = false; }); } }, "Ajouter");
+    return h("div", { class: "card" }, h("a", { class: "open theme", href: m.url, ...away }, mocPhoto(m), h("span", { class: "txt" }, h("span", { class: "small muted num" }, [m.num, m.designer].filter(Boolean).join(" · ")), h("span", { class: "name" }, m.name),
+      h("span", { class: "small muted" }, (m.num_parts ? plural(m.num_parts, "pièce", "pièces") + ", " : "") + "avec " + m.sets.slice(0, 2).map((s) => s.name).join(" ou ")))), h("div", { class: "foot" }, add));
+  };
+  const draw = () => {
+    const list = r.ideas.filter((m) => !only || m.sets.some((s) => s.set_num === only));
+    grid.replaceChildren(...list.slice(0, shown).map(card));
+    more.hidden = list.length <= shown;
+  };
+  draw();
+  const [done, total] = r.progress;
+  box.replaceChildren(...[title, r.running ? h("p", { class: "muted", role: "status" }, `Recherche en cours : ${done} sets sur ${total}.`) : null,
+    r.error ? h("div", { class: "panel stack" }, h("p", { class: "err" }, r.error), h("div", {}, h("button", { class: "btn plain", onclick: () => attempt(() => mocIdeas(id, box, true)) }, "Réessayer"))) : null,
+    names.size > 1 ? h("div", { class: "row" }, h("select", { "aria-label": "Set utilisé", onchange: (e) => { only = e.target.value; shown = 48; draw(); } }, h("option", { value: "" }, "Tous mes sets"),
+      [...names].map(([n, name]) => h("option", { value: n }, `${name} (${shortNum(n)})`)))) : null,
+    r.ideas.length || r.running || r.error ? null : h("p", { class: "muted" }, "Rebrickable ne connaît pas de MOC faisable avec un seul de tes sets."), grid, more].filter(Boolean));
+  if (r.running) setTimeout(() => { if (id === view) attempt(() => mocIdeas(id, box)); }, 4000);
+}
+function mocForm(m) {
+  const field = (value, more) => h("input", { value: value || "", autocomplete: "off", ...more });
+  const url = field(m && m.url, { type: "url", maxlength: 400, placeholder: "https://rebrickable.com/mocs/MOC-…" }), name = field(m && m.name, { maxlength: 120 }), designer = field(m && m.designer, { maxlength: 80 });
+  const who = h("select", {}, h("option", { value: "" }, "Personne en particulier"), app.profiles.map((p) => h("option", { value: p.id, selected: m && m.profile_id === p.id }, p.name)));
+  const built = h("input", { type: "checkbox", checked: Boolean(m && m.built) });
+  const confirm = h("div", { class: "stack", hidden: true }, h("p", {}, "La fiche, la photo et la notice seront effacées. Cette action est définitive."),
+    h("button", { type: "button", class: "btn danger", onclick: () => attempt(async () => { await api("DELETE", "mocs/" + m.id); closeSheet(); toast("MOC supprimé"); location.hash = "#/moc"; }) }, "Supprimer définitivement"));
+  showSheet([h("h1", {}, m ? "Modifier le MOC" : "Ajouter un MOC"), h("form", { class: "stack", onsubmit: (e) => { e.preventDefault(); attempt(async () => {
+    const r = await api(m ? "PUT" : "POST", m ? "mocs/" + m.id : "mocs", { url: url.value, name: name.value, designer: designer.value, profile_id: who.value ? Number(who.value) : null, built: built.checked });
+    closeSheet();
+    if (m) route(); else location.hash = "#/moc/" + r.id;
+  }); } },
+  h("label", {}, "Adresse de la page Rebrickable (facultatif)", url), h("label", {}, "Nom, lu dans l'adresse si tu le laisses vide", name), h("label", {}, "Créateur (facultatif)", designer), h("label", {}, "À qui est ce MOC ?", who),
+  h("label", { class: "check" }, built, h("span", {}, "Il est construit")), h("button", { class: "btn" }, m ? "Enregistrer" : "Continuer")),
+  ...(m ? [h("button", { type: "button", class: "btn plain", onclick: (e) => { e.target.hidden = true; confirm.hidden = false; } }, "Supprimer ce MOC"), confirm] : [])]);
+}
+/** Envoie un fichier par morceaux de 3 Mo, la taille d'une demande étant limitée. */
+async function sendFile(id, kind, blob, said) {
+  const step = 3 << 20;
+  for (let at = 0; at < blob.size; at += step) {
+    said(`Envoi… ${Math.floor(at / blob.size * 100)} %`);
+    const data = await new Promise((done, fail) => { const r = new FileReader(); r.onload = () => done(r.result.split(",")[1]); r.onerror = () => fail(new Error("Ce fichier n'a pas pu être lu.")); r.readAsDataURL(blob.slice(at, at + step)); });
+    await api("PUT", `mocs/${id}/file`, { kind, offset: at, total: blob.size, data });
+  }
+}
+async function smaller(file) {
+  let image;
+  try { image = await createImageBitmap(file); } catch { throw new Error("Cette photo n'a pas pu être lue."); }
+  const scale = Math.min(1, 1600 / Math.max(image.width, image.height)), canvas = h("canvas", { width: Math.round(image.width * scale), height: Math.round(image.height * scale) });
+  const pen = canvas.getContext("2d");
+  pen.fillStyle = "#fff";
+  pen.fillRect(0, 0, canvas.width, canvas.height);
+  pen.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.88));
+}
+async function viewMoc(id, num) {
+  const f = { profile: savedProfile(), all: false };
+  let m;
+  const send = (label, accept, fn) => {
+    const text = h("span", {}, label), input = h("input", { type: "file", accept, "aria-label": label, onchange: (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      input.disabled = true;
+      attempt(async () => { await fn(file, (t) => { text.textContent = t; }); if (id === view) await load(); }).then(() => { input.disabled = false; text.textContent = label; });
+    } });
+    return h("label", { class: "btn plain file" }, text, input);
+  };
+  async function load() {
+    m = await api("GET", `mocs/${num}?` + params({ profile: f.profile }));
+    if (id !== view) return;
+    const missing = m.wanted - m.found, list = h("div", { class: "grid parts" });
+    const importList = send(m.parts.length && !m.whole_set ? "Remplacer la liste" : "Importer la liste de pièces", ".csv,.xml,text/csv,text/xml", async (file) => { const r = await api("PUT", `mocs/${m.id}/parts`, { text: await file.text() }); toast(`${plural(r.parts, "pièce importée", "pièces importées")}`); });
+    const draw = () => list.replaceChildren(...m.parts.filter((p) => f.all || p.quantity > p.found).sort((a, b) => (b.quantity - b.found) - (a.quantity - a.found) || b.quantity - a.quantity).map((p) => partTile(p, h("b", { class: "num" }, `×${nf.format(p.quantity)}`),
+      h("span", { class: "small " + (p.quantity > p.found ? "err" : "muted") }, p.quantity > p.found ? (p.found ? `Tu en as ${nf.format(p.found)}` : "Tu n'en as pas") : "Tu les as"))));
+    if (m.wanted) f.all = f.all || !missing;
+    draw();
+    const toggle = h("select", { "aria-label": "Pièces affichées", onchange: (e) => { f.all = e.target.value === "all"; draw(); } }, h("option", { value: "missing", selected: !f.all }, "Pièces manquantes"), h("option", { value: "all", selected: f.all }, "Toutes les pièces"));
+    main.replaceChildren(...[h("div", {}, h("a", { class: "btn plain", href: "#/moc" }, "Tous les MOC")),
+      h("div", { class: "mochead" }, mocPhoto(m), h("div", { class: "stack" },
+        h("div", {}, h("p", { class: "muted small num" }, [m.num, m.designer].filter(Boolean).join(" · ")), h("h1", {}, m.name), mocTag(m) || m.built ? h("p", { class: "tags" }, mocTag(m), m.built ? h("span", { class: "tag done" }, "Construit") : null) : null),
+        m.base_set ? h("p", {}, `Se construit avec les pièces du set ${m.base_name} (${shortNum(m.base_set)}).`) : null,
+        h("div", { class: "row" }, m.pdf_at ? h("a", { class: "btn", href: link("moc-file?" + params({ kind: "pdf", id: m.id, v: m.pdf_at })), download: "" }, "Notice PDF") : null, m.url ? h("a", { class: "btn plain", href: m.url, ...away }, "Page du MOC") : null, h("button", { class: "btn plain", onclick: () => mocForm(m) }, "Modifier")),
+        h("div", { class: "row" }, send(m.pdf_at ? "Changer la notice" : "Ajouter la notice PDF", "application/pdf,.pdf", (file, said) => sendFile(m.id, "pdf", file, said)),
+          send(m.photo_at || m.img_url ? "Changer la photo" : "Ajouter une photo", "image/*", async (file, said) => sendFile(m.id, "photo", await smaller(file), said)), importList))),
+      !m.ready ? listsWait() : null,
+      m.ready && !m.parts.length ? h("div", { class: "panel stack" }, h("h2", {}, "Ajouter les pièces de ce MOC"),
+        h("p", {}, "Sur la page Rebrickable du MOC, connecte-toi, ouvre l'inventaire des pièces, puis exporte-le au format « Rebrickable CSV ». Importe ensuite ce fichier ici. Un fichier « BrickLink XML » convient aussi."),
+        h("p", { class: "small muted" }, "Pour un MOC payant, la liste et la notice sont accessibles après l'achat.")) : null,
+      ...(m.ready && m.parts.length ? [h("h2", {}, "Pièces"), h("p", { class: "muted" }, "Compter les pièces de :"), profileChips(f.profile, (p) => { f.profile = p; memo.set("profile", p); attempt(load); }, "Tout le monde"),
+        h("p", {}, h("strong", { class: "num" }, `${nf.format(m.found)} sur ${nf.format(m.wanted)}`), ` : ${verdict(m).toLowerCase()}.`), bar(share(m)),
+        m.whole_set ? h("p", { class: "small muted" }, "Le créateur utilise les pièces de ce set, peut-être pas toutes. Importe la liste du MOC pour un calcul exact.") : null,
+        h("p", { class: "small muted" }, "Le calcul compte les pièces en vrac et celles de tes sets, supposés démontés et complets. Un set marqué incomplet ne compte pas."),
+        h("div", { class: "row" }, missing ? h("button", { class: "btn", onclick: () => attempt(shopping) }, "Acheter les pièces manquantes") : null, toggle), list] : [])].filter(Boolean));
+    if (!m.ready) later(id);
+  }
+  async function shopping() {
+    toast("Préparation de la liste…");
+    const r = await api("GET", "moc-shopping?" + params({ id: m.id, profile: f.profile }));
+    $("toast").textContent = "";
+    const area = h("textarea", { rows: 4, readonly: true, value: r.xml, "aria-label": "Liste pour BrickLink" });
+    const copy = async () => {
+      try { await navigator.clipboard.writeText(r.xml); } catch {      // adresse sans HTTPS : ancienne méthode
+        area.focus(); area.select();
+        if (!document.execCommand("copy")) return toast("Copie refusée. Sélectionne le texte et copie-le.");
+      }
+      toast("Liste copiée");
+    };
+    showSheet([h("h1", {}, "Acheter sur BrickLink"), ...(r.xml ? [
+      h("p", {}, `${plural(r.count, "pièce manquante est prête", "pièces manquantes sont prêtes")}. BrickLink ne laisse pas une autre app remplir son panier : il faut coller la liste une fois, puis il répartit les achats entre les vendeurs.`),
+      h("ol", { class: "steps" }, h("li", {}, "Copie la liste.", h("button", { class: "btn", onclick: copy }, "Copier la liste")),
+        h("li", {}, "Ouvre BrickLink et connecte-toi. Choisis « Upload BrickLink XML format » et colle la liste.", h("a", { class: "btn plain", href: r.url, ...away }, "Ouvrir BrickLink")),
+        h("li", {}, "Vérifie les pièces et valide. Depuis ta Wanted List, achète le tout avec « Easy Buy ».")),
+      h("p", { class: "small muted" }, "Mets la liste dans une nouvelle Wanted List : si tu la colles deux fois au même endroit, BrickLink additionne les quantités."),
+      h("details", {}, h("summary", {}, "Voir la liste"), area)] : [h("p", {}, "Aucune pièce manquante n'a de numéro BrickLink sûr.")]),
+    r.warning ? h("p", { class: "err" }, r.warning) : null,
+    r.manual.length ? h("div", { class: "stack" }, h("h2", {}, "À chercher à la main"), h("p", { class: "small muted" }, "Ces pièces ne sont pas dans la liste, car leur numéro BrickLink n'est pas sûr." + (app.rebrickable ? "" : " Une clé Rebrickable, dans Réglages > Bases LEGO, en retrouve la plupart.")),
+      ...r.manual.map((p) => h("a", { class: "small", href: shop(p.shop), ...away }, `${p.quantity} × ${p.name}${p.color ? ", " + p.color : ""}`))) : null].filter(Boolean));
+  }
+  await load();
 }
 
 /* ---------- sets LEGO ---------- */
@@ -732,12 +990,20 @@ async function tabSources(id, body) {
   const button = (source) => h("div", {}, h("button", { class: "btn plain", disabled: scanning, onclick: () => scan(source) }, "Scanner cette base"));
   const key = h("input", { required: true, maxlength: 100, autocomplete: "off", spellcheck: "false" });
   const saveKey = (value, message) => attempt(async () => { await api("PUT", "sources/brickset-key", { key: value }); toast(message); await tabSources(id, body); });
+  const apiKey = h("input", { required: true, maxlength: 100, autocomplete: "off", spellcheck: "false" });
+  const saveApi = (value, message) => attempt(async () => { await api("PUT", "sources/rebrickable-key", { key: value }); await refresh(); toast(message); await tabSources(id, body); });
   const b = s.sources.brickset, o = s.sources.opf, codes = (n) => plural(n, "code-barres", "codes-barres");
   body.replaceChildren(
     h("div", { class: "head" }, h("p", { class: "muted" }, "Lecture automatique chaque semaine."),
       h("button", { class: "btn", disabled: scanning, onclick: () => scan("all") }, scanning ? "Scan en cours…" : "Scanner toutes les bases")),
     card("Rebrickable", "Tous les sets : numéro, nom, thème, année, pièces et photo. LEGO ne publie pas de base ouverte, celle-ci est tenue par des passionnés.",
       c.running, plural(c.count, "set", "sets"), c.updated_at, c.error, button("rebrickable")),
+    card("Clé Rebrickable", "Facultative et gratuite. Elle sert à trouver les MOC faisables avec tes sets, et les bons numéros BrickLink des pièces à acheter. Elle reste sur ton NAS.",
+      false, s.rebrickable_key ? "Clé enregistrée" : "Clé à ajouter", 0, "",
+      s.rebrickable_key ? h("div", {}, h("button", { class: "btn plain", onclick: () => saveApi("", "Clé retirée") }, "Retirer la clé"))
+        : h("form", { class: "row", style: { "align-items": "end" }, onsubmit: (e) => { e.preventDefault(); saveApi(apiKey.value.trim(), "Clé acceptée"); } },
+          h("label", { class: "grow" }, "Clé Rebrickable", apiKey), h("button", { class: "btn plain" }, "Enregistrer")),
+      s.rebrickable_key ? null : h("a", { class: "small", href: "https://rebrickable.com/api/", ...away }, "Créer une clé sur Rebrickable")),
     card("Pièces des sets", "Liste des pièces de chaque set, avec couleur, quantité et photo. Elle vient aussi de Rebrickable et occupe environ 30 Mo sur le NAS.",
       s.pieces.running, plural(s.pieces.count, "set", "sets"), s.pieces.updated_at, s.pieces.error, button("pieces")),
     card("Brickset", "Codes-barres des boîtes, copiés sur le NAS pour reconnaître les scans. Il faut une clé gratuite.",
@@ -751,7 +1017,7 @@ async function tabSources(id, body) {
       false, "En ligne", 0, s.upc.error),
     card("Tes associations", "Codes reliés à un set quand tu l'as ajouté. Ils passent avant les autres bases.", false, codes(s.mine), 0, ""));
   if (scanning) setTimeout(() => {
-    if (id === view && !(document.activeElement === key && key.value)) attempt(async () => { await refresh(); if (id === view) await tabSources(id, body); });
+    if (id === view && ![key, apiKey].some((i) => document.activeElement === i && i.value)) attempt(async () => { await refresh(); if (id === view) await tabSources(id, body); });
   }, 2500);
 }
 
@@ -842,7 +1108,7 @@ function showLogin() {
 }
 
 /* ---------- navigation ---------- */
-const VIEWS = { inventaire: viewInventory, scanner: viewScanner, sets: viewCatalog, reglages: viewSettings, pieces: viewParts };
+const VIEWS = { inventaire: viewInventory, scanner: viewScanner, sets: viewCatalog, reglages: viewSettings, pieces: viewParts, moc: viewMocs, stock: viewStock };
 let moved = false;      // une page de l'application précède celle-ci : « Retour » peut y revenir
 function route() {
   const id = ++view;

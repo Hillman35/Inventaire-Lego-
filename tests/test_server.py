@@ -1,4 +1,5 @@
 """python3 -m unittest discover tests"""
+import base64
 import json
 import os
 import re
@@ -26,6 +27,7 @@ class AppTest(unittest.TestCase):
         base = "http://127.0.0.1:%d" % self.fake.server_port
         server.CATALOG_URL, server.UPC_URL, server.OPF_URL = base + "/cat", base + "/upc", base + "/opf"
         server.sources.OPF_SEARCH, server.sources.BRICKSET = base + "/opfs", base + "/bs"
+        server.mocs.API, server.mocs.PAUSE = base + "/rb", 0
         fakes.Fake.limit, fakes.Fake.asked = False, []
         self.base = base
         server.manuals.PAGE, server.manuals.PDF_HOST = base + "/bi/", re.escape(base + "/")
@@ -143,6 +145,137 @@ class AppTest(unittest.TestCase):
         self.assertIn("impossible", pieces.error)
         self.assertEqual(len(self.call("GET", "api/parts?num=75192-1")["parts"]), 4)
         self.assertEqual([n for n in os.listdir(self.tmp.name) if n.startswith("pieces")], ["pieces.db"])
+
+    def moc(self, **fields):
+        return self.call("POST", "api/mocs", dict({"name": "Essai"}, **fields))["id"]
+
+    def test_moc_parts(self):
+        self.assertFalse(self.call("GET", "api/stock")["ready"])
+        server.Handler.api.pieces.refresh()
+        self.assertEqual(server.Handler.api.pieces.error, "")
+        lea, tom = self.profile("Léa"), self.profile("Tom")
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "quantity": 2})
+        moc = self.moc(name="", url="https://rebrickable.com/mocs/MOC-42/Ada%20L/petit-chateau/#details", profile_id=tom)
+        lines = [("3001old", 0, 10), ("3001", 4, 8), ("3626", 9999, 5), ("3001pr1", 0, 2), ("zz", 1147, 1)]
+        self.call("PUT", "api/mocs/%d/parts" % moc, {"text": "Part,Color,Quantity\n" + "\n".join("%s,%d,%d" % l for l in lines)})
+        seen = self.call("GET", "api/mocs/%d" % moc)
+        self.assertEqual((seen["num"], seen["designer"], seen["name"], seen["wanted"]), ("MOC-42", "Ada L", "Petit chateau", 26))
+        # Deux sets : 14 noires, 6 rouges, 8 têtes. Une variante du moule compte, une pièce imprimée non.
+        self.assertEqual({p["num"]: p["found"] for p in seen["parts"]}, {"3001old": 10, "3001": 6, "3626": 5, "3001pr1": 0, "zz": 0})
+        self.assertEqual(self.call("GET", "api/mocs/%d?profile=%d" % (moc, tom))["found"], 0)
+        card = self.call("GET", "api/mocs?profile=%d" % lea)["mocs"][0]
+        self.assertEqual((card["wanted"], card["found"], card["profile_id"]), (26, 21, tom))
+        self.call("POST", "api/mocs", {"url": "https://rebrickable.com/mocs/MOC-42/x/y/"}, 400)
+        # Sans clé, une pièce imprimée n'est pas devinée.
+        buy = self.call("GET", "api/moc-shopping?id=%d" % moc)
+        self.assertEqual(buy["xml"].count("<ITEM>"), 1)
+        self.assertIn("<ITEMID>3001</ITEMID><COLOR>5</COLOR><MINQTY>2</MINQTY>", buy["xml"])
+        self.assertEqual([(p["num"], p["quantity"]) for p in buy["manual"]], [("3001pr1", 2), ("zz", 1)])
+        self.call("PUT", "api/sources/rebrickable-key", {"key": "fausse"}, 400)
+        self.call("PUT", "api/sources/rebrickable-key", {"key": "bonne-cle"})
+        buy = self.call("GET", "api/moc-shopping?id=%d" % moc)
+        self.assertIn("<ITEMID>3001pb01</ITEMID><COLOR>11</COLOR><MINQTY>2</MINQTY>", buy["xml"])
+        asked = len(fakes.Fake.asked)
+        self.call("GET", "api/moc-shopping?id=%d" % moc)
+        self.assertEqual(len(fakes.Fake.asked), asked)      # numéros gardés sur le NAS
+        self.call("DELETE", "api/profiles/%d" % tom)
+        self.assertIsNone(self.call("GET", "api/mocs/%d" % moc)["profile_id"])
+
+    def test_stock(self):
+        server.Handler.api.pieces.refresh()
+        lea = self.profile("Léa")
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "quantity": 2})
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "42049-1", "quantity": 1})
+        stock = self.call("GET", "api/stock")
+        self.assertEqual((stock["total"], stock["lots"], stock["sets"], stock["unknown"]), (2 * (7 + 3 + 1 + 4), 4, 1, 1))
+        self.assertEqual([(p["num"], p["color"], p["quantity"], p["sets"]) for p in stock["parts"]][:2],
+                         [("3001", "Noir", 14, ["75192-1"]), ("3626", "Rouge", 8, ["75192-1"])])
+        self.assertEqual(stock["colors"][0], ["Noir", 14])
+        self.assertEqual([p["num"] for p in self.call("GET", "api/stock?color=Rouge&q=brick")["parts"]], ["3001"])
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "state": "incomplet"})
+        stock = self.call("GET", "api/stock?profile=%d" % lea)
+        self.assertEqual((stock["total"], stock["incomplete"]), (0, 1))
+
+    def test_loose_parts(self):
+        self.call("GET", "api/part-search?q=brick", expect=400)
+        server.Handler.api.pieces.refresh()
+        lea, tom = self.profile("Léa"), self.profile("Tom")
+        self.assertEqual(self.call("GET", "api/part-search?q=brique%202x4")["parts"][0]["num"], "3001")
+        exact = self.call("GET", "api/part-search?q=300126")["parts"][0]
+        self.assertEqual((exact["num"], exact["color_id"]), ("3001", 0))
+        self.assertEqual(self.call("GET", "api/part-search?q=%25%25%25")["parts"], [])
+        self.assertEqual([c["name"] for c in self.call("GET", "api/part-colors?part=3001")["colors"]], ["Noir", "Rouge"])
+        self.call("GET", "api/part-colors?part=inconnue", expect=400)
+        add = lambda who, color, delta, expect=200: self.call("PUT", "api/loose", {   # noqa: E731
+            "profile_id": who, "part": "3001", "color": color, "delta": delta}, expect)
+        add(lea, 0, 5)
+        self.assertEqual(add(tom, 0, 2)["owners"], [{"profile_id": lea, "quantity": 5}, {"profile_id": tom, "quantity": 2}])
+        add(lea, 77, 1, 400)
+        add(99, 0, 1, 400)
+        loose = self.call("GET", "api/stock?source=vrac")
+        self.assertEqual((loose["total"], loose["parts"][0]["quantity"], len(loose["parts"][0]["owners"])), (7, 7, 2))
+        self.assertEqual(self.call("GET", "api/stock")["total"], 0)
+        moc = self.moc()
+        self.call("PUT", "api/mocs/%d/parts" % moc, {"text": "Part,Color,Quantity\n3001old,0,10"})
+        self.assertEqual(self.call("GET", "api/mocs/%d" % moc)["found"], 7)
+        self.assertEqual(self.call("GET", "api/mocs/%d?profile=%d" % (moc, tom))["found"], 2)
+        listed = self.call("GET", "api/loose.csv?profile=%d" % lea)
+        self.assertEqual(listed.split(), ["Part,Color,Quantity", "3001,0,5"])
+        self.assertEqual(self.call("POST", "api/loose/import", {"profile_id": tom, "text": listed})["parts"], 5)
+        self.assertEqual(add(tom, 0, -100)["owners"], [{"profile_id": lea, "quantity": 5}])
+        self.call("DELETE", "api/profiles/%d" % lea)
+        self.assertEqual(self.call("GET", "api/stock?source=vrac")["total"], 0)
+
+    def test_moc_lists(self):
+        read = server.mocs.read_list
+        self.assertEqual(read("\ufeffpart_num;color_id;Quantity;Is Spare\n3001;4;2;False\n3001;4;1;True\n3001;4;3;False"), {("3001", 4): 5})
+        self.assertEqual(read("<INVENTORY><ITEM><ITEMTYPE>P</ITEMTYPE><ITEMID>3001</ITEMID><COLOR>5</COLOR><MINQTY>2</MINQTY></ITEM></INVENTORY>"), {("3001", 4): 2})
+        for bad in ("", "a,b\n1,2", "Part,Color,Quantity\n3001,rouge,2", "Part,Color,Quantity\n3001,4,0", "<INVENTORY>", "<!DOCTYPE x><INVENTORY/>",
+                    "<INVENTORY><ITEM><ITEMTYPE>M</ITEMTYPE><ITEMID>x</ITEMID></ITEM></INVENTORY>"):
+            with self.assertRaises(server.mocs.MocError):
+                read(bad)
+
+    def test_moc_files(self):
+        moc = self.moc()
+        data = b"%PDF-" + bytes(range(256)) * 40
+        half = len(data) // 2
+
+        def send(offset, chunk, expect=200, kind="pdf", total=len(data)):
+            self.call("PUT", "api/mocs/%d/file" % moc, {"kind": kind, "offset": offset, "total": total, "data": base64.b64encode(chunk).decode()}, expect)
+        send(0, data[:half])
+        self.call("GET", "api/moc-file?kind=pdf&id=%d" % moc, expect=404)
+        send(half + 1, data[half:], 400)
+        send(half, data[half:])
+        self.assertTrue(self.call("GET", "api/mocs/%d" % moc)["pdf_at"])
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/moc-file?kind=pdf&id=%d" % (self.http.server_port, moc)) as answer:
+            self.assertEqual((answer.read() == data, answer.headers["Content-Type"]), (True, "application/pdf"))
+            self.assertIn("Notice%20Essai.pdf", answer.headers["Content-Disposition"])
+        send(0, b"<html>", 400)
+        send(0, b"<svg>", 400, "photo", 5)
+        send(0, b"x", 400, "../../x", 1)
+        self.call("DELETE", "api/mocs/%d" % moc)
+        self.assertEqual(os.listdir(os.path.join(self.tmp.name, "mocs")), [])
+
+    def test_moc_ideas(self):
+        lea = self.profile("Léa")
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "75192-1", "quantity": 1})
+        self.call("PUT", "api/items", {"profile_id": lea, "set_num": "42083-1", "quantity": 1})
+        self.assertEqual(self.call("GET", "api/moc-ideas")["key"], False)
+        self.call("PUT", "api/sources/rebrickable-key", {"key": "bonne-cle"})
+        self.assertNotIn("bonne-cle", json.dumps([self.call("GET", "api/" + p) for p in ("sources", "state", "moc-ideas")]))
+        for _ in range(100):
+            seen = self.call("GET", "api/moc-ideas")
+            if not seen["running"] and seen["ideas"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual([(m["num"], m["sets"][0]["set_num"]) for m in seen["ideas"]], [("MOC-1", "75192-1"), ("MOC-2", "75192-1")])
+        self.assertEqual(seen["error"], "")
+        server.Handler.api.pieces.refresh()
+        idea = seen["ideas"][0]
+        moc = self.moc(name=idea["name"], url=idea["url"], img_url=idea["img_url"], base_set="75192-1")
+        self.assertEqual(self.call("GET", "api/moc-ideas")["ideas"][0]["moc_id"], moc)
+        made = self.call("GET", "api/mocs/%d" % moc)
+        self.assertEqual((made["whole_set"], made["wanted"], made["found"], made["base_name"]), (True, 15, 15, "Millennium Falcon"))
 
     def test_part_image(self):
         asked = []
