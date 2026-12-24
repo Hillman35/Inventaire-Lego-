@@ -37,11 +37,17 @@ Cette adresse est sécurisée : la caméra du téléphone y fonctionne sans aver
 
 Dans **Inventaire**, clique sur **Ajouter un set**, tape le numéro (par exemple 75192), puis choisis à qui il est. Les noms du catalogue sont en anglais.
 
+## Télécharger une notice
+
+**Notice PDF**, sur la carte d'un set, télécharge la notice depuis le site LEGO. S'il y a plusieurs livrets, choisis lequel. LEGO n'a pas de PDF pour tous les sets, surtout les anciens. Le fichier passe par le NAS sans y être gardé.
+
 ## Scanner
 
 ### Lecteur Inateck BCST-42 (ou tout lecteur en mode clavier)
 
 Branche l'adaptateur USB sur l'ordinateur, ou associe le lecteur en Bluetooth au téléphone. Le lecteur se connecte à l'appareil où l'application est ouverte, pas au NAS.
+
+Pour l'essayer, ouvre **Réglages > Lecteur** : le code lu s'affiche sans rien ajouter. Tu peux aussi y désactiver le lecteur sur un appareil.
 
 Les réglages d'usine conviennent (clavier américain, « Entrée » après chaque code) : l'application lit les touches physiques, donc un ordinateur en AZERTY ne pose pas de problème.
 
@@ -62,6 +68,7 @@ Le code-barres d'une boîte ne contient pas le numéro du set. L'application che
 | Donnée | Source |
 | --- | --- |
 | Sets, thèmes, images | [Rebrickable](https://rebrickable.com/downloads/), base tenue par des passionnés, mise à jour chaque semaine |
+| Notices | Site [LEGO](https://www.lego.com/fr-fr/service/building-instructions) |
 | Codes-barres copiés sur le NAS | [Brickset](https://brickset.com/) avec ta clé, et [Open Products Facts](https://world.openproductsfacts.org/) |
 | Codes-barres cherchés en ligne au moment du scan | Open Products Facts, puis [UPCitemdb](https://www.upcitemdb.com/) |
 

@@ -7,6 +7,7 @@ remplace les pages d'erreur par les siennes : l'erreur est dans le JSON.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -89,12 +90,16 @@ def main():
         if env.get("HTTPS", "").lower() == "on":
             headers["X-Forwarded-Proto"] = "https"
         with call(target, method, body, headers) as answer:
-            data = answer.read()
-            passed = [(k, answer.headers[k]) for k in ("Content-Type", "Content-Disposition", "Cache-Control")
+            passed = [(k, answer.headers[k]) for k in ("Content-Type", "Content-Disposition", "Cache-Control", "Content-Length")
                       if answer.headers[k]]
             if answer.headers["Set-Cookie"]:
                 passed.append(("Set-Cookie", answer.headers["Set-Cookie"].replace("Path=/;", "Path=%s;" % FOLDER)))
-        reply(data, passed)
+            reply(b"", passed)
+            try:
+                shutil.copyfileobj(answer, sys.stdout.buffer, 1 << 18)   # une notice peut peser des centaines de Mo
+                sys.stdout.buffer.flush()
+            except OSError:
+                os._exit(1)     # l'en-tête est parti : couper, plutôt qu'ajouter une erreur au fichier
     except urllib.error.HTTPError as error:
         try:
             message = json.loads(error.read()).get("error")

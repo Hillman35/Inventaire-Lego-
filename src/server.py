@@ -15,6 +15,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import sqlite3
@@ -30,11 +31,12 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import dsm
+import manuals
 import sources
 import update
 
-VERSION = "1.1.0"
-BUILD = "0002"      # augmente à chaque paquet publié
+VERSION = "1.2.0"
+BUILD = "0003"      # augmente à chaque paquet publié
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
 
@@ -377,6 +379,7 @@ class Api:
         self.ports = ports
         self.failures = {}
         self.dsm_sessions = dsm.Sessions()
+        self.manuals = manuals.Manuals()
         self.updates = update.Updates(VERSION + "-" + BUILD)
         self.barcodes = sources.Barcodes(store, (get_setting, put_setting), normalize_code, certain_set)
         catalog.after_weekly = self.scan_barcodes
@@ -563,6 +566,27 @@ class Api:
             if data.startswith(start):
                 return data, kind
         raise ApiError(502, "Image illisible.")
+
+    def list_manuals(self, query):
+        with self.store.connect() as db:
+            num = one_set(db, query.get("num", ""))["set_num"]
+        try:
+            return {"booklets": [{"title": b["title"], "size": b["size"]} for b in self.manuals.booklets(num)]}
+        except manuals.ManualError as exc:
+            raise ApiError(502, str(exc))
+
+    def open_manual(self, query):
+        """(réponse de LEGO à recopier, nom du fichier)"""
+        index = as_int(query.get("i", 0), "Livret", 0, 100)
+        with self.store.connect() as db:
+            entry = one_set(db, query.get("num", ""))
+        try:
+            answer, count = self.manuals.open(entry["set_num"], index)
+        except manuals.ManualError as exc:
+            raise ApiError(502, str(exc))
+        name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", entry["name"])
+        part = " (%d-%d)" % (index + 1, count) if count > 1 else ""
+        return answer, "Notice %s - %s%s.pdf" % (entry["set_num"].split("-")[0], re.sub(r"\s+", " ", name).strip(), part)
 
     def dsm_check(self, body):
         port = body.get("port")
@@ -838,6 +862,8 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "GET" and path == "image":
             data, kind = api.image(query.get("num", ""))
             return self.send_bytes(data, kind, extra={"Cache-Control": "private, max-age=2592000"})
+        elif method == "GET" and path == "manual":
+            return self.send_manual(*api.open_manual(query))
         elif method == "GET" and path == "set":
             with api.store.connect() as db:
                 result = one_set(db, query.get("num", ""))
@@ -847,6 +873,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("GET", "themes"): api.themes,
                 ("GET", "inventory"): lambda: api.inventory(query),
                 ("GET", "catalog"): lambda: api.search_catalog(query),
+                ("GET", "manuals"): lambda: api.list_manuals(query),
                 ("GET", "sources"): api.sources,
                 ("POST", "sources/scan"): lambda: api.scan_source(body),
                 ("PUT", "sources/brickset-key"): lambda: api.set_brickset_key(body),
@@ -862,6 +889,25 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "Adresse inconnue.")
             result = routes[(method, path)]()
         self.send_json(result)
+
+    def send_manual(self, answer, name):
+        """Recopie le PDF au fur et à mesure : une notice peut peser plusieurs centaines de Mo."""
+        with answer:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", "attachment; filename=\"notice.pdf\"; filename*=UTF-8''"
+                             + urllib.parse.quote(name))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            if answer.headers.get("Content-Length"):
+                self.send_header("Content-Length", answer.headers["Content-Length"])
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+            try:
+                shutil.copyfileobj(answer, self.wfile, 1 << 18)
+            except OSError as exc:      # l'en-tête est parti : couper, plutôt qu'écrire une erreur dans le PDF
+                log.info("Notice interrompue : %s", exc)
 
     def serve_file(self, path):
         name = urllib.parse.unquote(path).lstrip("/") or "index.html"

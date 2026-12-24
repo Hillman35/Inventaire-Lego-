@@ -52,7 +52,19 @@ class Fake(BaseHTTPRequestHandler):
         if path == "/maj/index.json":
             return self.reply(json.dumps({"version": "9.0.0-0099", "file": "inventaire-lego-9.0.0-0099-noarch.spk",
                                           "md5": "0" * 32, "size": 5, "changelog": "Essai"}).encode())
+        if path.startswith("/bi/"):
+            number = path[4:]
+            here = "http://127.0.0.1:%d/pdf/%s/" % (self.server.server_port, number)
+            count = {"75192": 2, "42083": 1}.get(number, 0)
+            cards = "".join('<h3 id="%d" class="x">Notice &amp; livret (%d/%d)</h3></div><a href="%s%d.pdf" data-test="bi-card-link" class="y">T</a>'
+                            % (i, i, count, here, i) for i in range(1, count + 1))
+            return self.reply(("<html><h3>Autre</h3>" + cards + '<a href="' + here + 'rse.pdf">RSE</a>').encode())
+        if path.startswith("/pdf/"):
+            return self.reply(b"%PDF-" + path.encode() * 100000)
         self.reply(b'{"status":0}', 404)
+
+    def do_HEAD(self):
+        self.do_GET()
 
     def do_POST(self):
         """Brickset : trois sets par page de deux, puis la limite quotidienne si « limit »."""
@@ -75,7 +87,8 @@ class Fake(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
 
 def start(port=0):

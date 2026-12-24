@@ -97,16 +97,56 @@ function picture(set) {
   box.append(img);
   return box;
 }
-function setCard(set, onchange) {
+function setCard(set, onchange, withManual) {
   const tags = set.owners.map((o) => {
     const p = profileOf(o.profile_id);
     return p && h("span", { class: "tag", style: tint(p.color) }, p.name + (o.quantity > 1 ? ` ×${o.quantity}` : ""));
   });
-  return h("button", { type: "button", class: "card", onclick: () => openSet(set, null, onchange) }, picture(set),
+  return h("div", { class: "card" }, h("button", { type: "button", class: "open", onclick: () => openSet(set, null, onchange) }, picture(set),
     h("span", { class: "txt" }, h("span", { class: "small muted num" }, shortNum(set.set_num) + (set.year ? ` · ${set.year}` : "")),
       h("span", { class: "name" }, set.name),
       set.num_parts ? h("span", { class: "small muted" }, plural(set.num_parts, "pièce", "pièces")) : null,
-      tags.length ? h("span", { class: "tags" }, tags) : null));
+      tags.length ? h("span", { class: "tags" }, tags) : null)),
+  withManual && !set.custom ? h("div", { class: "foot" }, manualButton(set)) : null);
+}
+
+/* ---------- notices ---------- */
+const weight = (n) => (n ? `${nf.format(Math.max(1, Math.round(n / 1e6)))} Mo` : "");
+const manualLink = (set, i) => link("manual?" + params({ num: set.set_num, i }));
+function manualButton(set) {
+  return h("button", { type: "button", class: "btn plain manual", "aria-label": `Télécharger la notice de ${set.name}`, onclick: async (e) => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    button.lastChild.textContent = "Recherche…";
+    await attempt(() => getManual(set));
+    button.disabled = false;
+    button.lastChild.textContent = "Notice PDF";
+  } }, icon("M12 4v11M7 10.500l5 5 5-5M5 20h14"), h("span", {}, "Notice PDF"));
+}
+function icon(path) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), line = document.createElementNS(svg.namespaceURI, "path");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  line.setAttribute("d", path);
+  svg.append(line);
+  return svg;
+}
+/** Un seul livret : il se télécharge tout de suite. Plusieurs : on choisit. */
+async function getManual(set) {
+  const { booklets } = await api("GET", "manuals?" + params({ num: set.set_num }));
+  if (booklets.length === 1) {
+    const a = h("a", { href: manualLink(set, 0), download: "", hidden: true });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    toast(`Téléchargement de la notice (${weight(booklets[0].size) || "PDF"})`);
+    return;
+  }
+  closeSheet();
+  showSheet(booklets.length ? [h("h1", {}, "Notice en plusieurs livrets"), h("p", { class: "muted" }, `${shortNum(set.set_num)} · ${set.name}`),
+    ...booklets.map((b, i) => h("a", { class: "btn plain booklet", href: manualLink(set, i), download: "", onclick: () => toast("Téléchargement de la notice") },
+      icon("M12 4v11M7 10.500l5 5 5-5M5 20h14"), h("span", {}, b.title || `Livret ${i + 1}`), h("span", { class: "muted small num" }, weight(b.size))))]
+    : [h("h1", {}, "Pas de notice en ligne"), h("p", {}, `LEGO ne propose pas de PDF pour le set ${shortNum(set.set_num)}. C'est fréquent pour les sets anciens.`)]);
 }
 function profileChips(current, pick, allLabel) {
   const bar = h("div", { class: "chips", role: "group", "aria-label": "Profil" });
@@ -144,9 +184,9 @@ sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); 
 
 /** `scan` : {code, after} du scan en cours ; le code est mémorisé avec l'ajout. */
 function openSet(set, scan, onchange) {
-  let changed = false;
+  let changed = false, saving = Promise.resolve();
   const owners = h("div", { class: "stack" }), owned = h("strong", { role: "status" });
-  const save = (profile, change, message) => attempt(async () => {
+  const save = (profile, change, message) => saving = attempt(async () => {
     set = await api("PUT", "items", { profile_id: profile.id, set_num: set.set_num, code: scan ? scan.code : undefined, ...change });
     changed = true;
     if (message) toast(message);
@@ -181,9 +221,10 @@ function openSet(set, scan, onchange) {
     owned,
     app.profiles.length ? owners : h("a", { class: "btn", href: "#/reglages", onclick: () => sheet.close() }, "Créer un premier profil"),
     set.custom ? null : h("p", { class: "row small" },
-      /^\d+$/.test(plain) ? h("a", { href: `https://www.lego.com/fr-fr/service/building-instructions/${plain}`, target: "_blank", rel: "noopener" }, "Notices sur LEGO.com") : null,
+      manualButton(set),
       h("a", { href: `https://rebrickable.com/sets/${encodeURIComponent(set.set_num)}/`, target: "_blank", rel: "noopener" }, "Fiche Rebrickable")),
   ].filter(Boolean), async () => {
+    await saving;       // fermée aussitôt après un ajout
     if (changed) { await attempt(refresh); const next = onchange || (scan && scan.after); if (next) next(); }
   });
 }
@@ -210,7 +251,7 @@ async function viewInventory(id) {
       stats.replaceChildren(...[[who.sets, "set différent", "sets différents"], [who.boxes, "exemplaire", "exemplaires"], [who.parts, "pièce", "pièces"]]
         .map(([n, one, many]) => h("div", {}, h("b", {}, nf.format(n)), h("span", { class: "muted small" }, n > 1 ? many : one))));
       const filtered = f.q || f.theme;
-      list.replaceChildren(sets.length ? h("div", { class: "grid" }, sets.map((s) => setCard(s, load)))
+      list.replaceChildren(sets.length ? h("div", { class: "grid" }, sets.map((s) => setCard(s, load, true)))
         : h("div", { class: "panel empty" }, h("h2", {}, filtered ? "Aucun set ne correspond à ce filtre" : "Aucun set ici pour l'instant"),
           filtered ? null : h("a", { class: "btn", href: "#/scanner" }, "Scanner une première boîte"), filtered ? null : h("button", { class: "btn plain", onclick: addSheet }, "Taper un numéro")));
     });
@@ -349,6 +390,8 @@ function typedCode(keys) {
   return /^\d+$/.test(asTyped) || /:\/\//.test(asTyped) ? asTyped : keys.map((k) => k.us).join("");
 }
 let burst = null, burstDone = -1e9;
+let readerTest = null;      // onglet « Lecteur » ouvert : le code lu y est montré, sans rien ajouter
+const readerOn = () => memo.get("reader") !== "off";     // propre à chaque appareil, comme le lecteur
 function endBurst() {
   const b = burst;
   burst = null;
@@ -356,14 +399,15 @@ function endBurst() {
   clearTimeout(b.timer);
   const mean = (b.last - b.first) / Math.max(1, b.keys.length - 1);
   // Dans un champ, seule la vitesse distingue le lecteur d'une personne.
-  if (b.keys.length < 6 || mean > (b.field ? 45 : 130)) return false;
+  if (b.keys.length < 6 || mean > (b.field && !readerTest ? 45 : 130)) return false;
   burstDone = performance.now();
   if (b.field) { b.field.value = b.before; b.field.dispatchEvent(new Event("input")); }
-  identify(typedCode(b.keys));
+  if (readerTest) readerTest(typedCode(b.keys));
+  else identify(typedCode(b.keys));
   return true;
 }
 addEventListener("keydown", (e) => {
-  if ($("nav").hidden || e.ctrlKey && !e.altKey || e.metaKey) return;
+  if ($("nav").hidden || (!readerOn() && !readerTest) || e.ctrlKey && !e.altKey || e.metaKey) return;
   if (e.key === "Enter" || e.key === "Tab") {
     // Sans ce blocage, « Entrée » activerait le bouton resté sélectionné.
     if (endBurst() || performance.now() - burstDone < 700) { e.preventDefault(); e.stopPropagation(); }
@@ -404,7 +448,8 @@ async function viewScanner(id) {
   main.replaceChildren(h("h1", {}, "Scanner une boîte"), ...[catalogNotice()].filter(Boolean),
     h("p", { class: "muted" }, "À qui sont les boîtes ? Choisis un nom pour ajouter chaque scan directement."), bar,
     h("section", { id: "session", class: "panel stack", hidden: true }), box,
-    h("p", { class: "small muted", style: { "text-align": "center" } }, "Un lecteur USB ou Bluetooth marche aussi : scanne, sans rien toucher à l'écran."),
+    h("p", { class: "small muted", style: { "text-align": "center" } }, readerOn() ? "Un lecteur USB ou Bluetooth marche aussi : scanne, sans rien toucher à l'écran. " : "Le lecteur de codes-barres est désactivé sur cet appareil. ",
+      h("a", { href: "#/reglages/lecteur" }, readerOn() ? "Essayer le lecteur" : "L'activer")),
     h("div", { class: "row", style: { "justify-content": "center" } }, h("label", { class: "btn plain file" }, "Prendre le code en photo", photo)),
     h("form", { class: "panel stack", onsubmit: (e) => { e.preventDefault(); attempt(() => findSet(number.value.trim(), null)); } },
       h("h2", {}, "Sans code-barres"), h("div", { class: "row" }, number, h("button", { class: "btn" }, "Chercher"))));
@@ -513,7 +558,7 @@ function editProfile(p) {
     h("button", { class: "btn danger", onclick: () => attempt(async () => { await api("DELETE", `profiles/${p.id}`); sheet.close(); await refresh(); route(); toast("Profil supprimé"); }) }, "Supprimer définitivement"));
   showSheet([h("h1", {}, p.name), profileForm(p), h("button", { class: "btn plain", onclick: (e) => { e.target.hidden = true; confirm.hidden = false; } }, "Supprimer ce profil"), confirm]);
 }
-const TABS = { profils: ["Profils", tabProfiles], bases: ["Bases LEGO", tabSources], application: ["Mise à jour", tabUpdate], sauvegarde: ["Sauvegarde et accès", tabBackup] };
+const TABS = { profils: ["Profils", tabProfiles], lecteur: ["Lecteur", tabReader], bases: ["Bases LEGO", tabSources], application: ["Mise à jour", tabUpdate], sauvegarde: ["Sauvegarde et accès", tabBackup] };
 async function viewSettings(id, tab) {
   if (!TABS[tab] || !app.profiles.length) tab = "profils";
   const body = h("div", { class: "stack" });
@@ -530,6 +575,25 @@ async function tabProfiles(id, body) {
       : h("p", {}, "Crée un profil par personne. Chacun aura son propre inventaire."),
     app.profiles.length ? h("p", { class: "small muted" }, "Touche un nom pour le renommer, changer sa couleur ou le supprimer.") : null),
   h("section", { class: "panel stack" }, h("h2", {}, app.profiles.length ? "Nouveau profil" : "Premier profil"), profileForm()));
+}
+async function tabReader(id, body) {
+  const result = h("p", { role: "status" });
+  const field = h("input", { autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: "Clique ici, puis scanne une boîte" });
+  const on = h("input", { type: "checkbox", checked: readerOn(), onchange: () => { memo.set("reader", on.checked ? "on" : "off"); toast(on.checked ? "Lecteur activé" : "Lecteur désactivé"); } });
+  readerTest = (code) => attempt(async () => {
+    result.textContent = `Le lecteur fonctionne. Code lu : ${code}. Recherche du set…`;
+    const r = await api("POST", "scan", { code });
+    if (id !== view) return;
+    const [first] = r.sets;
+    result.textContent = `Le lecteur fonctionne. Code lu : ${code}. ` + (r.sets.length === 1 ? `C'est le set ${shortNum(first.set_num)}, ${first.name}.`
+      : r.sets.length ? "Plusieurs sets correspondent." : "Ce code n'est pas encore associé à un set.");
+  });
+  body.replaceChildren(h("section", { class: "panel stack" }, h("h2", {}, "Lecteur de codes-barres"),
+    h("label", { class: "check" }, on, h("span", {}, "J'utilise un lecteur de codes-barres")),
+    h("p", { class: "small muted" }, "Scanne depuis n'importe quelle page, sans rien ouvrir : la fiche du set s'affiche. Dans Scanner, choisis d'abord un nom pour que chaque scan s'ajoute directement. Ce choix vaut pour cet appareil.")),
+  h("section", { class: "panel stack" }, h("h2", {}, "Essayer le lecteur"),
+    h("label", {}, "Rien n'est ajouté à l'inventaire pendant l'essai", field), result,
+    h("p", { class: "small muted" }, "Le lecteur se connecte à l'appareil où cette page est ouverte, en USB ou en Bluetooth, et doit écrire comme un clavier. Les réglages d'usine du BCST-42 conviennent, même avec un clavier AZERTY. Si rien ne s'affiche, clique dans la page puis scanne à nouveau.")));
 }
 async function tabSources(id, body) {
   const s = await api("GET", "sources");
@@ -630,6 +694,7 @@ async function tabBackup(id, body) {
 }
 function leaveApp() {
   view++;
+  readerTest = null;
   if (stopCamera) { stopCamera(); stopCamera = null; }
   onSheetClose = null;
   if (sheet.open) sheet.close();
@@ -653,6 +718,7 @@ function showLogin() {
 const VIEWS = { inventaire: viewInventory, scanner: viewScanner, catalogue: viewCatalog, reglages: viewSettings };
 function route() {
   const id = ++view;
+  readerTest = null;
   if (stopCamera) { stopCamera(); stopCamera = null; }
   let [name, tab] = location.hash.slice(2).split("/");
   if (!VIEWS[name]) name = "inventaire";

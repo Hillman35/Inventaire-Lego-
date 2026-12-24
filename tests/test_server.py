@@ -1,6 +1,7 @@
 """python3 -m unittest discover tests"""
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -26,6 +27,7 @@ class AppTest(unittest.TestCase):
         server.sources.OPF_SEARCH, server.sources.BRICKSET = base + "/opfs", base + "/bs"
         fakes.Fake.limit, fakes.Fake.asked = False, []
         self.base = base
+        server.manuals.PAGE, server.manuals.PDF_HOST = base + "/bi/", re.escape(base + "/")
         self.tmp = tempfile.TemporaryDirectory()
         store = server.Store(os.path.join(self.tmp.name, "t.db"))
         self.catalog = server.Catalog(store)
@@ -211,6 +213,20 @@ class AppTest(unittest.TestCase):
         with server.Handler.api.store.connect() as db:
             rows, sure = server.rank_sets(db, [title])
             return [r["set_num"] for r in rows], sure
+
+    def test_manuals(self):
+        two = self.call("GET", "api/manuals?num=75192-1")["booklets"]
+        self.assertEqual([b["title"] for b in two], ["Notice & livret (1/2)", "Notice & livret (2/2)"])
+        self.assertEqual(self.call("GET", "api/manuals?num=10294-1")["booklets"], [])
+        self.call("GET", "api/manuals?num=1-1", expect=404)
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/manual?num=75192-1&i=1" % self.http.server_port) as answer:
+            data = answer.read()
+            self.assertEqual(len(data), two[1]["size"])
+            self.assertTrue(data.startswith(b"%PDF-/pdf/75192/2.pdf"))
+            self.assertIn("attachment", answer.headers["Content-Disposition"])
+            self.assertIn("Notice%2075192%20-%20Millennium%20Falcon%20%282-2%29.pdf", answer.headers["Content-Disposition"])
+        self.call("GET", "api/manual?num=75192-1&i=2", expect=502)
+        self.assertEqual(server.manuals.booklets_in('<h3>x</h3><a href="https://pirate.example/a.pdf" data-test="bi-card-link">'), [])
 
     def test_updates(self):
         updates = server.Handler.api.updates
