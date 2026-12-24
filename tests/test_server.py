@@ -35,6 +35,7 @@ class AppTest(unittest.TestCase):
         self.catalog._refresh()
         server.Handler.api = server.Api(store, self.catalog, {})
         server.Handler.api.updates.base = base + "/rien/"
+        server.Handler.api.updates.direct = ""
         self.http = server.Server(("127.0.0.1", 0), server.Handler)
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
         self.cookie = ""
@@ -292,7 +293,13 @@ class AppTest(unittest.TestCase):
         for method, body in (("GET", None), ("POST", {"x": 1})):
             package = self.call(method, "paquets", body, headers={})["packages"][0]
             self.assertEqual((package["package"], package["version"]), ("inventaire-lego", "9.0.0-0099"))
-        updates.installed = "9.0.0-0099"
+        # GitHub garde l'ancienne fiche quelques minutes : seule la vérification directe voit la nouvelle, et elle reste acquise.
+        entry = lambda version: {"version": version, "link": "", "md5": "0" * 32, "size": 5, "changelog": ""}   # noqa: E731
+        updates.direct, updates.read = "direct", lambda url: entry("9.1.0-0100" if url == "direct" else "9.0.0-0099")
+        self.assertEqual(self.call("GET", "api/update?force=1")["latest"], "9.1.0-0100")
+        updates.checked = 0
+        self.assertEqual(self.call("GET", "paquets", headers={})["packages"][0]["version"], "9.1.0-0100")
+        updates.installed = "9.1.0-0100"
         self.assertFalse(self.call("GET", "api/update")["available"])
 
     def test_upgrade_from_1_0(self):

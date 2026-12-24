@@ -15,6 +15,10 @@ import urllib.request
 
 REPO = "Hillman35/Inventaire-Lego-"
 BASE = os.environ.get("INVLEGO_UPDATE_URL", "https://raw.githubusercontent.com/%s/main/paquets/" % REPO)
+# L'adresse précédente garde ses fichiers en mémoire cinq minutes. Celle-ci voit une version dès sa publication,
+# mais GitHub la limite à 60 demandes par heure : elle ne sert que pour « Vérifier maintenant ».
+DIRECT = os.environ.get("INVLEGO_UPDATE_DIRECT", "" if "INVLEGO_UPDATE_URL" in os.environ
+                        else "https://api.github.com/repos/%s/contents/paquets/index.json?ref=main" % REPO)
 FRESH = 60
 PERIOD = 6 * 3600
 PATIENCE = 2  # secondes : DSM refuse une source qui tarde à répondre
@@ -36,22 +40,36 @@ def entry_of(data, base):
 
 
 class Updates:
-    def __init__(self, installed, base=BASE):
+    def __init__(self, installed, base=BASE, direct=DIRECT):
         self.installed = installed
         self.base = base
+        self.direct = direct
         self.lock = threading.Lock()
         self.entry = None
         self.checked = 0
         self.error = ""
+
+    def read(self, url):
+        request = urllib.request.Request(url, headers={"User-Agent": "InventaireLego", "Accept": "application/vnd.github.raw+json"})
+        with urllib.request.urlopen(request, timeout=15) as answer:
+            return entry_of(json.loads(answer.read(65536).decode("utf-8")), self.base)
+
+    def published(self, force):
+        if force and self.direct:
+            try:
+                return self.read(self.direct)
+            except Exception as exc:
+                log.info("Vérification directe : %s", exc)
+        found = self.read(self.base + "index.json")
+        # Une copie gardée en mémoire par GitHub ne fait pas oublier une version déjà vue.
+        return self.entry if self.entry and number(self.entry["version"]) > number(found["version"]) else found
 
     def latest(self, force=False):
         """Dernière version publiée. En cas de panne, garde la réponse précédente."""
         with self.lock:
             if force or not self.checked or time.time() - self.checked > FRESH:
                 try:
-                    request = urllib.request.Request(self.base + "index.json", headers={"User-Agent": "InventaireLego"})
-                    with urllib.request.urlopen(request, timeout=15) as answer:
-                        self.entry = entry_of(json.loads(answer.read(65536).decode("utf-8")), self.base)
+                    self.entry = self.published(force)
                     self.error = ""
                 except Exception as exc:
                     log.warning("Mises à jour : %s", exc)
