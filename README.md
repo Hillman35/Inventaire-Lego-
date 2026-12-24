@@ -60,6 +60,8 @@ La recherche accepte un nom en anglais, un numéro de pièce ou une couleur. Cer
 
 Les listes se copient sur le NAS au premier démarrage, en une minute ou deux, puis chaque semaine. Elles occupent environ 30 Mo.
 
+Dans une longue liste, une croix reste visible en haut à droite pour quitter la page. Dans un onglet principal, une flèche ramène en haut.
+
 ## Pièces
 
 L'onglet **Pièces** a deux parties :

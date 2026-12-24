@@ -1,7 +1,7 @@
 {
-  "version": "1.7.0-0008",
-  "file": "inventaire-lego-1.7.0-0008-noarch.spk",
-  "md5": "1ecb660e757c619ce3e1213c1ecc9a06",
+  "version": "1.8.0-0009",
+  "file": "inventaire-lego-1.8.0-0009-noarch.spk",
+  "md5": "9d30703b7eb1df10c4cf92e5c6dc0705",
   "size": 1136640,
-  "changelog": "Pièces : clique sur un numéro de set pour ouvrir sa fiche, ou sur « de plus » pour voir tous les sets qui contiennent la pièce."
+  "changelog": "Une croix reste visible en descendant dans une liste, pour en sortir tout de suite. Dans les onglets principaux, une flèche ramène en haut."
 }

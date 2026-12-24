@@ -299,7 +299,7 @@ async function viewParts(id, num) {
   if (id !== view) return;
   const f = { q: "", color: "", sort: memo.get("partsort") || "color" };
   const title = h("div", {}, h("p", { class: "muted small num" }, shortNum(r.num) + (r.num_parts ? ` · ${plural(r.num_parts, "pièce", "pièces")}` : "")), h("h1", {}, r.name));
-  const back = h("div", {}, h("button", { type: "button", class: "btn plain", onclick: () => { if (moved) history.back(); else location.hash = "#/inventaire"; } }, "Retour"));
+  const back = h("div", {}, h("button", { id: "back", type: "button", class: "btn plain", onclick: () => { if (moved) history.back(); else location.hash = "#/inventaire"; } }, "Retour"));
   if (!r.parts.length && !r.figs.length && !r.subsets.length) {
     const waiting = !r.ready && (r.running || !r.error);
     main.replaceChildren(back, title, h("div", { class: "panel empty" }, h("p", {}, waiting ? "Les listes de pièces se copient sur le NAS. Elles seront prêtes dans une minute ou deux."
@@ -562,7 +562,7 @@ async function viewMoc(id, num) {
     if (m.wanted) f.all = f.all || !missing;
     draw();
     const toggle = h("select", { "aria-label": "Pièces affichées", onchange: (e) => { f.all = e.target.value === "all"; draw(); } }, h("option", { value: "missing", selected: !f.all }, "Pièces manquantes"), h("option", { value: "all", selected: f.all }, "Toutes les pièces"));
-    main.replaceChildren(...[h("div", {}, h("a", { class: "btn plain", href: "#/moc" }, "Tous les MOC")),
+    main.replaceChildren(...[h("div", {}, h("a", { id: "back", class: "btn plain", href: "#/moc" }, "Tous les MOC")),
       h("div", { class: "mochead" }, mocPhoto(m), h("div", { class: "stack" },
         h("div", {}, h("p", { class: "muted small num" }, [m.num, m.designer].filter(Boolean).join(" · ")), h("h1", {}, m.name), mocTag(m) || m.built ? h("p", { class: "tags" }, mocTag(m), m.built ? h("span", { class: "tag done" }, "Construit") : null) : null),
         m.base_set ? h("p", {}, `Se construit avec les pièces du set ${m.base_name} (${shortNum(m.base_set)}).`) : null,
@@ -680,7 +680,7 @@ async function viewCatalog(id, place) {
   const pick = (label, key, options) => h("select", { "aria-label": label, onchange: (e) => { f[key] = e.target.value; load(); } }, options.map(([k, v]) => h("option", { value: k, selected: k === f[key] }, v)));
   const years = theme && theme.last ? Array.from({ length: theme.last - theme.first + 1 }, (_, i) => String(theme.last - i)) : [];
   main.replaceChildren(...[
-    home ? null : h("div", {}, h("a", { class: "btn plain", href: "#/sets" }, "Tous les thèmes")),
+    home ? null : h("div", {}, h("a", { id: "back", class: "btn plain", href: "#/sets" }, "Tous les thèmes")),
     h("div", { class: "head" }, h("h1", {}, theme ? theme.name : home ? "Sets LEGO" : "Tous les sets"), home ? h("a", { class: "btn plain", href: "#/sets/tous" }, "Voir tous les sets") : null), catalogNotice(),
     home ? null : profileChips(f.profile, (p) => { f.profile = p; memo.set("profile", p); load(); }, "Tout le monde"),
     h("div", { class: "row" }, h("input", { class: "grow", type: "search", value: f.q, placeholder: theme ? `Chercher dans ${theme.name}` : "Numéro, ou nom en anglais", "aria-label": theme ? `Chercher dans ${theme.name}` : "Chercher un set", oninput: debounce((e) => { f.q = e.target.value.trim(); load(); }, 250) }),
@@ -1131,6 +1131,19 @@ function route() {
   return attempt(() => VIEWS[name](id, tab));
 }
 addEventListener("hashchange", () => { moved = true; if (sheet.open) { onSheetClose = null; sheet.close(); } scrollTo(0, 0); route(); });
+/** Bouton qui suit le défilement : une croix pour quitter la page ouverte, ou une flèche vers le haut dans un onglet principal. */
+function drawLeave() {
+  const back = $("back"), button = $("leave");
+  button.hidden = scrollY < (back ? 160 : 600);
+  if (button.hidden) return;
+  const label = back ? "Fermer cette page" : "Revenir en haut";
+  if (button.title === label) return;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.querySelector("path").setAttribute("d", back ? "M6 6l12 12M18 6L6 18" : "M12 19V5M6 11l6-6 6 6");
+}
+addEventListener("scroll", drawLeave, { passive: true });
+$("leave").addEventListener("click", () => { const back = $("back"); if (back) back.click(); else scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); });
 async function start() {
   try { await refresh(); } catch (e) {
     if (!main.childElementCount) main.replaceChildren(h("div", { class: "panel empty" }, h("p", {}, e.message), h("button", { class: "btn", onclick: start }, "Réessayer")));

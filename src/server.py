@@ -37,8 +37,8 @@ import pieces
 import sources
 import update
 
-VERSION = "1.7.0"
-BUILD = "0008"      # augmente à chaque paquet publié
+VERSION = "1.8.0"
+BUILD = "0009"      # augmente à chaque paquet publié
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
 
