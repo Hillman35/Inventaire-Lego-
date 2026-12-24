@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -99,6 +100,43 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.call("GET", "api/catalog?q=falcon+mill&owned=yes&profile=%d" % lea)["sets"][0]["set_num"], "75192-1")
         self.assertEqual(self.call("GET", "api/catalog?q=%25")["total"], 0)
         self.assertEqual(self.call("GET", "api/catalog?q=2017")["sets"][0]["set_num"], "2017-1")
+
+    def test_parts(self):
+        pieces = server.Handler.api.pieces
+        waiting = self.call("GET", "api/parts?num=75192-1")
+        self.assertEqual((waiting["ready"], waiting["parts"]), (False, []))
+        pieces.refresh()
+        self.assertEqual(pieces.error, "")
+        found = self.call("GET", "api/parts?num=75192-1")       # la dernière version de l'inventaire
+        self.assertEqual([(p["num"], p["name"], p["color"], p["quantity"], p["spare"], p["img"]) for p in found["parts"]], [
+            ("3001", "Brick 2 x 4", "Noir", 7, False, "parts/elements/300126.jpg"), ("3001", "Brick 2 x 4", "Rouge", 3, False, ""),
+            ("3001", "Brick 2 x 4", "Rouge", 1, True, ""), ("9999", "9999", "Very Rare", 1, False, "")])
+        self.assertEqual([(f["num"], f["name"], f["quantity"], f["parts"]) for f in found["figs"]], [("fig-000001", "Han Solo", 1, 4)])
+        fig = self.call("GET", "api/parts?num=fig-000001")
+        self.assertEqual((fig["name"], fig["parts"][0]["name"]), ("Han Solo", "Head"))
+        self.assertEqual(self.call("GET", "api/parts?num=42083-1")["subsets"], [{"num": "75185-1", "quantity": 2, "name": "Tracker I"}])
+        empty = self.call("GET", "api/parts?num=2017-1")
+        self.assertEqual((empty["ready"], empty["parts"]), (True, []))
+        self.call("GET", "api/parts?num=fig-9", expect=404)
+        self.call("GET", "api/parts?num=0-1", expect=404)
+        self.assertEqual(self.call("GET", "api/sources")["pieces"]["count"], 1)
+        fakes.Fake.down = True          # une copie ratée laisse la précédente en place
+        pieces.refresh()
+        self.assertIn("impossible", pieces.error)
+        self.assertEqual(len(self.call("GET", "api/parts?num=75192-1")["parts"]), 4)
+        self.assertEqual([n for n in os.listdir(self.tmp.name) if n.startswith("pieces")], ["pieces.db"])
+
+    def test_part_image(self):
+        asked = []
+        real, server.http_get = server.http_get, lambda url, *_: asked.append(url) or b"GIF89a"
+        try:
+            for _ in range(2):
+                self.call("GET", "api/part-image?path=parts/elements/300126.jpg")
+            for bad in ("../x.jpg", "parts/../../x.jpg", "parts//x.jpg", "https://ailleurs.example/x.jpg", "parts/x.svg", "parts/x.jpg?a", ""):
+                self.call("GET", "api/part-image?path=" + urllib.parse.quote(bad), expect=404)
+        finally:
+            server.http_get = real
+        self.assertEqual(asked, ["https://cdn.rebrickable.com/media/parts/elements/300126.jpg"])
 
     def test_scan(self):
         lea = self.profile("Léa")

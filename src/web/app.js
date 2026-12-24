@@ -84,18 +84,35 @@ function tint(hex) {
 const profileOf = (id) => app.profiles.find((p) => p.id === id);
 const brick = (label, color, props) => h("button", { type: "button", class: "brick", style: tint(color), ...props }, h("span", {}, label));
 
-function picture(set) {
+const picture = (set) => photo(set.img_url, "image?" + params({ num: set.set_num }));
+function photo(url, relay) {
   const box = h("div", { class: "pic" });
-  if (!set.img_url || !/^https:\/\//.test(set.img_url)) { box.append("Pas d'image"); return box; }
-  const img = h("img", { src: set.img_url, alt: "", loading: "lazy" });
+  if (!url || !/^https:\/\//.test(url)) { box.append("Pas d'image"); return box; }
+  const img = h("img", { src: url, alt: "", loading: "lazy" });
   let relayed = !DSM;
   img.addEventListener("error", () => {
     if (relayed) return box.replaceChildren("Image indisponible");
     relayed = true;         // DSM interdit les images venues d'ailleurs : le NAS la fournit
-    img.src = link("image?" + params({ num: set.set_num }));
+    relays.push([img, link(relay)]);
+    nextRelay();
   });
   box.append(img);
   return box;
+}
+/* Chaque image relayée lance un programme sur le NAS : six à la fois, même pour un set de 700 références. */
+const relays = [];
+let relaying = 0;
+function nextRelay() {
+  while (relaying < 6 && relays.length) {
+    const [img, src] = relays.shift();
+    if (!img.isConnected) continue;
+    relaying++;
+    const done = () => { img.removeEventListener("load", done); img.removeEventListener("error", done); relaying--; nextRelay(); };
+    img.addEventListener("load", done);
+    img.addEventListener("error", done);
+    img.loading = "eager";
+    img.src = src;
+  }
 }
 function setCard(set, onchange, withManual) {
   const tags = set.owners.map((o) => {
@@ -107,8 +124,10 @@ function setCard(set, onchange, withManual) {
       h("span", { class: "name" }, set.name),
       set.num_parts ? h("span", { class: "small muted" }, plural(set.num_parts, "pièce", "pièces")) : null,
       tags.length ? h("span", { class: "tags" }, tags) : null)),
-  withManual && !set.custom ? h("div", { class: "foot" }, manualButton(set)) : null);
+  // Une fiche créée à la main n'a ni notice ni pièces : la place reste vide pour garder les noms alignés.
+  withManual ? h("div", { class: "foot" + (set.custom ? " none" : "") }, manualButton(set), partsButton(set)) : null);
 }
+const partsButton = (set) => h("button", { type: "button", class: "btn plain", "aria-label": `Voir les pièces de ${set.name}`, onclick: () => { closeSheet(); location.hash = "#/pieces/" + set.set_num; } }, "Pièces");
 
 /* ---------- notices ---------- */
 const weight = (n) => (n ? `${nf.format(Math.max(1, Math.round(n / 1e6)))} Mo` : "");
@@ -221,7 +240,7 @@ function openSet(set, scan, onchange) {
     owned,
     app.profiles.length ? owners : h("a", { class: "btn", href: "#/reglages", onclick: () => sheet.close() }, "Créer un premier profil"),
     set.custom ? null : h("p", { class: "row small" },
-      manualButton(set),
+      manualButton(set), partsButton(set),
       h("a", { href: `https://rebrickable.com/sets/${encodeURIComponent(set.set_num)}/`, target: "_blank", rel: "noopener" }, "Fiche Rebrickable")),
   ].filter(Boolean), async () => {
     await saving;       // fermée aussitôt après un ajout
@@ -265,6 +284,55 @@ async function viewInventory(id) {
         [["recent", "Ajouts récents"], ["number", "Numéro"], ["name", "Nom"], ["year", "Année"], ["parts", "Nombre de pièces"]]
           .map(([k, v]) => h("option", { value: k, selected: k === f.sort }, v)))), list].filter(Boolean));
   await load();
+}
+
+/* ---------- pièces d'un set ---------- */
+const partPhoto = (path) => photo(path && "https://cdn.rebrickable.com/media/" + path, "part-image?" + params({ path }));
+const plainText = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const sum = (list) => list.reduce((n, p) => n + p.quantity, 0);
+async function viewParts(id, num) {
+  const r = await api("GET", "parts?" + params({ num }));
+  if (id !== view) return;
+  const f = { q: "", color: "", sort: memo.get("partsort") || "color" };
+  const title = h("div", {}, h("p", { class: "muted small num" }, shortNum(r.num) + (r.num_parts ? ` · ${plural(r.num_parts, "pièce", "pièces")}` : "")), h("h1", {}, r.name));
+  const back = h("div", {}, h("button", { type: "button", class: "btn plain", onclick: () => { if (moved) history.back(); else location.hash = "#/inventaire"; } }, "Retour"));
+  if (!r.parts.length && !r.figs.length && !r.subsets.length) {
+    const waiting = !r.ready && (r.running || !r.error);
+    main.replaceChildren(back, title, h("div", { class: "panel empty" }, h("p", {}, waiting ? "Les listes de pièces se copient sur le NAS. Elles seront prêtes dans une minute ou deux."
+      : r.ready ? "Rebrickable n'a pas la liste des pièces de ce set." : r.error),
+    waiting || r.ready ? null : h("button", { class: "btn", onclick: () => attempt(async () => { await api("POST", "sources/scan", { source: "pieces" }); route(); }) }, "Réessayer")));
+    if (waiting) setTimeout(() => { if (id === view) attempt(() => viewParts(id, num)); }, 4000);
+    return;
+  }
+  const tile = (p) => h("div", { class: "part" }, partPhoto(p.img), h("div", { class: "txt" }, h("b", { class: "num" }, `×${nf.format(p.quantity)}`),
+    p.color ? h("span", { class: "tone small" }, h("i", { style: { background: "#" + p.rgb } }), p.color) : null,
+    h("span", { class: "small" }, p.name), h("span", { class: "small muted num" }, p.num)));
+  const inner = (x, hash, below) => h("a", { class: "part", href: hash }, x.img == null ? null : partPhoto(x.img),
+    h("div", { class: "txt" }, h("b", { class: "num" }, `×${nf.format(x.quantity)}`), h("span", { class: "small" }, x.name), h("span", { class: "small muted num" }, below)));
+  const block = (name, count, tiles) => (tiles.length ? [h("h2", {}, name, " ", h("span", { class: "muted num" }, nf.format(count))), h("div", { class: "grid parts" }, tiles)] : []);
+  const list = h("div", { class: "stack" });
+  const colors = new Map();
+  for (const p of r.parts) if (!p.spare) colors.set(p.color, (colors.get(p.color) || 0) + p.quantity);
+  const order = [...colors].sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  function draw() {
+    const words = plainText(f.q).split(/\s+/).filter(Boolean);
+    const match = (p) => words.every((w) => plainText(`${p.name} ${p.num} ${p.color || ""}`).includes(w));
+    const rank = (c) => (order.includes(c) ? order.indexOf(c) : order.length);
+    const parts = r.parts.filter((p) => (!f.color || p.color === f.color) && match(p))
+      .sort((a, b) => (f.sort === "color" && rank(a.color) - rank(b.color)) || (f.sort === "name" && a.name.localeCompare(b.name)) || b.quantity - a.quantity || a.name.localeCompare(b.name));
+    const pieces = parts.filter((p) => !p.spare), spare = parts.filter((p) => p.spare), figs = f.color ? [] : r.figs.filter(match), subsets = f.color ? [] : r.subsets.filter(match);
+    const blocks = [...block("Sets inclus", sum(subsets), subsets.map((s) => inner(s, "#/pieces/" + s.num, shortNum(s.num)))),
+      ...block("Figurines", sum(figs), figs.map((x) => inner(x, "#/pieces/" + x.num, plural(x.parts, "pièce", "pièces")))),
+      ...block("Pièces", sum(pieces), pieces.map(tile)), ...block("Pièces de rechange", sum(spare), spare.map(tile))];
+    list.replaceChildren(...(blocks.length ? blocks : [h("div", { class: "panel empty" }, "Aucune pièce ne correspond à ce filtre")]));
+  }
+  main.replaceChildren(back, title, h("div", { class: "row" },
+    h("input", { class: "grow", type: "search", placeholder: "Nom en anglais, numéro ou couleur", "aria-label": "Chercher une pièce", oninput: debounce((e) => { f.q = e.target.value.trim(); draw(); }, 200) }),
+    h("select", { "aria-label": "Couleur", onchange: (e) => { f.color = e.target.value; draw(); } }, h("option", { value: "" }, "Toutes les couleurs"),
+      order.map((c) => h("option", { value: c }, `${c} (${nf.format(colors.get(c))})`))),
+    h("select", { "aria-label": "Tri", onchange: (e) => { f.sort = e.target.value; memo.set("partsort", f.sort); draw(); } },
+      [["color", "Par couleur"], ["quantity", "Par quantité"], ["name", "Par nom"]].map(([k, v]) => h("option", { value: k, selected: k === f.sort }, v)))), list);
+  draw();
 }
 
 /* ---------- catalogue ---------- */
@@ -598,7 +666,7 @@ async function tabReader(id, body) {
 async function tabSources(id, body) {
   const s = await api("GET", "sources");
   if (id !== view) return;
-  const c = s.catalog, scanning = c.running || Boolean(s.running);
+  const c = s.catalog, scanning = c.running || s.pieces.running || Boolean(s.running);
   const scan = (source) => attempt(async () => { await api("POST", "sources/scan", { source }); await tabSources(id, body); });
   const card = (name, role, running, count, at, error, ...more) => h("section", { class: "panel stack" },
     h("div", { class: "head" }, h("h2", {}, name), h("span", { class: "state num" }, running ? "Scan en cours…" : count)),
@@ -613,6 +681,8 @@ async function tabSources(id, body) {
       h("button", { class: "btn", disabled: scanning, onclick: () => scan("all") }, scanning ? "Scan en cours…" : "Scanner toutes les bases")),
     card("Rebrickable", "Tous les sets : numéro, nom, thème, année, pièces et photo. LEGO ne publie pas de base ouverte, celle-ci est tenue par des passionnés.",
       c.running, plural(c.count, "set", "sets"), c.updated_at, c.error, button("rebrickable")),
+    card("Pièces des sets", "Liste des pièces de chaque set, avec couleur, quantité et photo. Elle vient aussi de Rebrickable et occupe environ 30 Mo sur le NAS.",
+      s.pieces.running, plural(s.pieces.count, "set", "sets"), s.pieces.updated_at, s.pieces.error, button("pieces")),
     card("Brickset", "Codes-barres des boîtes, copiés sur le NAS pour reconnaître les scans. Il faut une clé gratuite.",
       s.running === "brickset", s.brickset_key ? codes(b.count) : "Clé à ajouter", b.at, b.error,
       s.brickset_key ? h("div", { class: "row" }, button("brickset"), h("button", { class: "btn plain", onclick: () => saveKey("", "Clé retirée") }, "Retirer la clé"))
@@ -715,7 +785,8 @@ function showLogin() {
 }
 
 /* ---------- navigation ---------- */
-const VIEWS = { inventaire: viewInventory, scanner: viewScanner, catalogue: viewCatalog, reglages: viewSettings };
+const VIEWS = { inventaire: viewInventory, scanner: viewScanner, catalogue: viewCatalog, reglages: viewSettings, pieces: viewParts };
+let moved = false;      // une page de l'application précède celle-ci : « Retour » peut y revenir
 function route() {
   const id = ++view;
   readerTest = null;
@@ -726,7 +797,7 @@ function route() {
   for (const a of [...$("nav").children, $("gear")]) a.hash === "#/" + name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   return attempt(() => VIEWS[name](id, tab));
 }
-addEventListener("hashchange", () => { if (sheet.open) { onSheetClose = null; sheet.close(); } scrollTo(0, 0); route(); });
+addEventListener("hashchange", () => { moved = true; if (sheet.open) { onSheetClose = null; sheet.close(); } scrollTo(0, 0); route(); });
 async function start() {
   try { await refresh(); } catch (e) {
     if (!main.childElementCount) main.replaceChildren(h("div", { class: "panel empty" }, h("p", {}, e.message), h("button", { class: "btn", onclick: start }, "Réessayer")));

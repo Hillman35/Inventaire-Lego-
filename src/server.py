@@ -32,11 +32,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import dsm
 import manuals
+import pieces
 import sources
 import update
 
-VERSION = "1.2.0"
-BUILD = "0003"      # augmente à chaque paquet publié
+VERSION = "1.3.0"
+BUILD = "0004"      # augmente à chaque paquet publié
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
 
@@ -48,6 +49,7 @@ CATALOG_MAX_AGE = 7 * 86400
 SESSION_AGE = 180 * 86400
 IMAGE_HOST = "https://cdn.rebrickable.com/"
 MAX_IMAGES = 2000
+MAX_PART_IMAGES = 12000     # environ 4 Ko chacune
 MAX_BODY = 8 * 1024 * 1024
 STATES = ("", "neuf", "monte", "demonte", "incomplet")
 
@@ -74,6 +76,13 @@ CREATE TABLE IF NOT EXISTS barcodes(code TEXT PRIMARY KEY, set_num TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+
+
+def age_of(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0
 
 
 class ApiError(Exception):
@@ -380,6 +389,7 @@ class Api:
         self.failures = {}
         self.dsm_sessions = dsm.Sessions()
         self.manuals = manuals.Manuals()
+        self.pieces = pieces.Pieces(os.path.dirname(store.path), lambda: CATALOG_URL, USER_AGENT)
         self.updates = update.Updates(VERSION + "-" + BUILD)
         self.barcodes = sources.Barcodes(store, (get_setting, put_setting), normalize_code, certain_set)
         catalog.after_weekly = self.scan_barcodes
@@ -540,7 +550,15 @@ class Api:
         url = row["img_url"] if row else ""
         if not url.startswith(IMAGE_HOST):
             raise ApiError(404, "Pas d'image.")
-        folder = os.path.join(os.path.dirname(self.store.path), "images")
+        return self.kept_image(url, "images", MAX_IMAGES)
+
+    def part_image(self, path):
+        if not re.fullmatch(r"(parts|sets)(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+\.(jpg|jpeg|png|webp|gif)", path):
+            raise ApiError(404, "Pas d'image.")
+        return self.kept_image(pieces.MEDIA + path, "images-pieces", MAX_PART_IMAGES)
+
+    def kept_image(self, url, name, most):
+        folder = os.path.join(os.path.dirname(self.store.path), name)
         path = os.path.join(folder, hashlib.sha256(url.encode()).hexdigest())
         try:
             with open(path, "rb") as handle:
@@ -549,15 +567,16 @@ class Api:
             try:
                 data = http_get(url, 15, 8 << 20)
             except Exception as exc:
-                log.info("Image %s : %s", num, exc)
+                log.info("Image %s : %s", url, exc)
                 raise ApiError(502, "Image indisponible.")
             os.makedirs(folder, exist_ok=True)
-            saved = sorted(os.scandir(folder), key=lambda entry: entry.stat().st_mtime)
-            for entry in saved[:max(0, len(saved) - MAX_IMAGES)]:
-                try:
-                    os.remove(entry.path)
-                except OSError:
-                    pass
+            if len(os.listdir(folder)) >= most:     # place faite par lots, pour ne pas trier à chaque image
+                saved = sorted((os.path.join(folder, n) for n in os.listdir(folder)), key=age_of)
+                for old in saved[:most // 10]:
+                    try:
+                        os.remove(old)
+                    except OSError:
+                        pass
             temporary = "%s.%d" % (path, threading.get_ident())
             with open(temporary, "wb") as handle:
                 handle.write(data)
@@ -566,6 +585,25 @@ class Api:
             if data.startswith(start):
                 return data, kind
         raise ApiError(502, "Image illisible.")
+
+    def list_parts(self, query):
+        """Pièces d'un set, ou d'une figurine (numéro « fig-… »)."""
+        num = query.get("num", "")
+        ready = self.pieces.status()
+        fig = self.pieces.fig(num) if ready["updated_at"] and num.startswith("fig-") else None
+        with self.store.connect() as db:
+            about = {"num": num, "name": fig["name"], "num_parts": fig["parts"]} if fig else None
+            if not about:
+                entry = one_set(db, num)
+                about = {"num": num, "name": entry["name"], "num_parts": entry["num_parts"]}
+            answer = dict(about, ready=bool(ready["updated_at"]), running=ready["running"], error=ready["error"],
+                          parts=[], figs=[], subsets=[])
+            if answer["ready"]:
+                answer.update(self.pieces.of(num) or {})
+            for inner in answer["subsets"]:
+                row = db.execute("SELECT name FROM sets WHERE set_num=?", (inner["num"],)).fetchone()
+                inner["name"] = row["name"] if row else inner["num"]
+        return answer
 
     def list_manuals(self, query):
         with self.store.connect() as db:
@@ -665,11 +703,16 @@ class Api:
 
     def sources(self):
         with self.store.connect() as db:
-            return dict(self.barcodes.status(db), catalog=self.catalog.status(db), upc=dict(UPC_STATE))
+            return dict(self.barcodes.status(db), catalog=self.catalog.status(db), upc=dict(UPC_STATE),
+                        pieces=self.pieces.status())
 
     def scan_source(self, body):
-        """`all` lit le catalogue, puis les codes-barres à la suite."""
+        """`all` lit le catalogue, puis les codes-barres à la suite, et les pièces en même temps."""
         name = body.get("source")
+        if name in ("all", "pieces"):
+            started = self.pieces.start()
+            if name == "pieces":
+                return {"started": started}
         if name in ("all", "rebrickable"):
             return {"started": self.catalog.start_refresh()}
         if name not in ("opf", "brickset"):
@@ -862,6 +905,9 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "GET" and path == "image":
             data, kind = api.image(query.get("num", ""))
             return self.send_bytes(data, kind, extra={"Cache-Control": "private, max-age=2592000"})
+        elif method == "GET" and path == "part-image":
+            data, kind = api.part_image(query.get("path", ""))
+            return self.send_bytes(data, kind, extra={"Cache-Control": "private, max-age=2592000"})
         elif method == "GET" and path == "manual":
             return self.send_manual(*api.open_manual(query))
         elif method == "GET" and path == "set":
@@ -873,6 +919,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("GET", "themes"): api.themes,
                 ("GET", "inventory"): lambda: api.inventory(query),
                 ("GET", "catalog"): lambda: api.search_catalog(query),
+                ("GET", "parts"): lambda: api.list_parts(query),
                 ("GET", "manuals"): lambda: api.list_manuals(query),
                 ("GET", "sources"): api.sources,
                 ("POST", "sources/scan"): lambda: api.scan_source(body),
@@ -1030,6 +1077,7 @@ def main():
 
     if not options.no_catalog:
         threading.Thread(target=catalog.keep_fresh, daemon=True).start()
+        threading.Thread(target=Handler.api.pieces.keep_fresh, daemon=True).start()
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())

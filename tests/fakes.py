@@ -15,6 +15,18 @@ SETS = """set_num,name,year,theme_id,num_parts,img_url
 10294-1,Titanic,2021,246,9092,https://cdn.rebrickable.com/media/sets/10294-1.jpg
 2017-1,"Basic ""Set"", Blue",1980,1,20,
 """
+IMG = "https://cdn.rebrickable.com/media/"
+PIECES = {
+    "inventories": "id,version,set_num\n1,1,75192-1\n2,2,75192-1\n3,1,fig-000001\n4,1,42083-1\n5,1,2017-1\n",
+    "colors": "id,name,rgb,is_trans\n0,Black,05131D,False\n4,Red,C91A09,False\n77,Very Rare,123456,False\n",
+    "parts": "part_num,name,part_cat_id,part_material\n3001,\"Brick 2 x 4\",1,Plastic\n3626,Head,1,Plastic\n",
+    "minifigs": "fig_num,name,num_parts,img_url\nfig-000001,Han Solo,4," + IMG + "sets/fig-000001/1.jpg\n",
+    "inventory_minifigs": "inventory_id,fig_num,quantity\n1,fig-000001,9\n2,fig-000001,1\n",
+    "inventory_sets": "inventory_id,set_num,quantity\n4,75185-1,2\n",
+    "inventory_parts": "inventory_id,part_num,color_id,quantity,is_spare,img_url\n1,3001,0,99,False,\n"
+                       "2,3001,0,7,False," + IMG + "parts/elements/300126.jpg\n2,3001,4,3,False,\n2,3001,4,1,True,\n"
+                       "2,9999,77,1,False,https://ailleurs.example/x.jpg\n3,3626,4,4,False,\n",
+}
 PRODUCTS = {
     "5702015868563": "75185 - Tracker 1",
     "5702015591973": "LEGO Technic 42049 Mine Loader 2017",
@@ -38,6 +50,8 @@ class Fake(BaseHTTPRequestHandler):
             return self.reply(gzip.compress(THEMES.encode()))
         if path == "/cat/sets.csv.gz":
             return self.reply(gzip.compress(SETS.encode()))
+        if path.startswith("/cat/") and path[5:-7] in PIECES:
+            return self.reply(gzip.compress(PIECES[path[5:-7]].encode()))
         if path == "/upc":
             code = self.path.split("upc=")[1]
             if code == "4290000000000":

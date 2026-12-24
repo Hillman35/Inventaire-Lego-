@@ -5,6 +5,7 @@ Application web installée sur le NAS (paquet SPK) pour savoir quels sets LEGO p
 - Un profil par personne, avec son inventaire : quantité, état, note.
 - Ajout par scan : lecteur USB ou Bluetooth, caméra du téléphone, photo du code, ou numéro du set.
 - Catalogue de tous les sets avec « possédés » et « manquants », par thème et par personne.
+- Pièces de chaque set, avec photo, couleur et quantité, et notice PDF.
 - Export et import CSV, code d'accès facultatif.
 
 ## Installer
@@ -41,6 +42,14 @@ Dans **Inventaire**, clique sur **Ajouter un set**, tape le numéro (par exemple
 
 **Notice PDF**, sur la carte d'un set, télécharge la notice depuis le site LEGO. S'il y a plusieurs livrets, choisis lequel. LEGO n'a pas de PDF pour tous les sets, surtout les anciens. Le fichier passe par le NAS sans y être gardé.
 
+## Voir les pièces d'un set
+
+**Pièces**, sur la carte d'un set ou dans sa fiche, montre toutes ses pièces : photo, couleur, quantité et numéro. Les figurines sont en haut : touche-en une pour voir ses propres pièces. Les pièces de rechange sont à part, en bas, et ne comptent pas dans le total du set.
+
+La recherche accepte un nom en anglais, un numéro de pièce ou une couleur. Certains sets n'ont pas de liste, surtout les produits dérivés.
+
+Les listes se copient sur le NAS au premier démarrage, en une minute ou deux, puis chaque semaine. Elles occupent environ 30 Mo.
+
 ## Scanner
 
 ### Lecteur Inateck BCST-42 (ou tout lecteur en mode clavier)
@@ -68,6 +77,7 @@ Le code-barres d'une boîte ne contient pas le numéro du set. L'application che
 | Donnée | Source |
 | --- | --- |
 | Sets, thèmes, images | [Rebrickable](https://rebrickable.com/downloads/), base tenue par des passionnés, mise à jour chaque semaine |
+| Pièces des sets | [Rebrickable](https://rebrickable.com/downloads/), copiées chaque semaine sur le NAS ; photos chargées à l'affichage |
 | Notices | Site [LEGO](https://www.lego.com/fr-fr/service/building-instructions) |
 | Codes-barres copiés sur le NAS | [Brickset](https://brickset.com/) avec ta clé, et [Open Products Facts](https://world.openproductsfacts.org/) |
 | Codes-barres cherchés en ligne au moment du scan | Open Products Facts, puis [UPCitemdb](https://www.upcitemdb.com/) |
