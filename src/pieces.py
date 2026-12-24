@@ -9,6 +9,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -21,6 +22,7 @@ from contextlib import closing
 MEDIA = "https://cdn.rebrickable.com/media/"
 MAX_AGE = 7 * 86400
 MAX_FILE = 200 << 20
+FORMAT = 2      # augmente quand la base change de forme : l'ancienne est alors recopiée
 
 log = logging.getLogger("inventaire")
 
@@ -31,6 +33,7 @@ CREATE TABLE figs(inventory INTEGER NOT NULL, num TEXT NOT NULL, quantity INTEGE
 CREATE TABLE subsets(inventory INTEGER NOT NULL, num TEXT NOT NULL, quantity INTEGER NOT NULL);
 CREATE TABLE parts(num TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE minifigs(num TEXT PRIMARY KEY, name TEXT NOT NULL, parts INTEGER NOT NULL, img TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE elements(part TEXT NOT NULL, color INTEGER NOT NULL, id INTEGER NOT NULL, PRIMARY KEY(part, color)) WITHOUT ROWID;
 CREATE TABLE colors(id INTEGER PRIMARY KEY, name TEXT NOT NULL, rgb TEXT NOT NULL, trans INTEGER NOT NULL);
 """
 
@@ -63,6 +66,16 @@ def short(url):
     return url[len(MEDIA):] if url.startswith(MEDIA) else ""
 
 
+def shop_code(num, name, element, img):
+    """Ce qu'il faut chercher sur BrickLink. Le numéro d'élément LEGO désigne une pièce dans une couleur,
+    alors que les numéros de pièces et de couleurs de Rebrickable ne sont pas toujours ceux de BrickLink."""
+    sheet = re.match(r"Sticker Sheet for Set (\w+)-1\b", name)
+    if sheet:
+        return sheet.group(1) + "stk01"
+    shown = re.fullmatch(r"parts/elements/(\d+)\.\w+", img)
+    return shown.group(1) if shown else str(element or num)
+
+
 class Pieces:
     def __init__(self, folder, address, agent):
         """`address()` donne le dossier des fichiers Rebrickable."""
@@ -79,6 +92,10 @@ class Pieces:
             return int(os.path.getmtime(self.path))
         except OSError:
             return 0
+
+    def outdated(self):
+        with closing(self.connect()) as db:
+            return db.execute("PRAGMA user_version").fetchone()[0] != FORMAT
 
     def status(self):
         at = self.updated_at()
@@ -107,7 +124,7 @@ class Pieces:
             if name.startswith("pieces-"):
                 shutil.rmtree(os.path.join(folder, name), ignore_errors=True)
         while True:
-            if time.time() - self.updated_at() > MAX_AGE:
+            if time.time() - self.updated_at() > MAX_AGE or self.outdated():
                 self.start()
             time.sleep(3600)
 
@@ -152,6 +169,7 @@ class Pieces:
             db.execute("PRAGMA journal_mode=OFF")
             db.execute("PRAGMA synchronous=OFF")
             db.executescript(SCHEMA)
+            db.execute("PRAGMA user_version=%d" % FORMAT)
             db.executemany("INSERT INTO inventories VALUES(?,?)", ((num, key) for num, (_, key) in latest.items()))
             db.executemany("INSERT INTO colors VALUES(?,?,?,?)", (
                 (int(key), COLORS.get(name, name), rgb, trans.lower() in ("true", "t"))
@@ -160,6 +178,10 @@ class Pieces:
             db.executemany("INSERT INTO minifigs VALUES(?,?,?,?)", (
                 (num, name, int(parts or 0), short(img))
                 for num, name, parts, img in self.rows(folder, "minifigs", "fig_num", "name", "num_parts", "img_url")))
+            # Plusieurs éléments pour la même pièce et la même couleur : le plus récent.
+            db.executemany("INSERT INTO elements VALUES(?,?,?) ON CONFLICT(part,color) DO UPDATE SET id=MAX(id,excluded.id)", (
+                (num, int(color), int(key))
+                for key, num, color in self.rows(folder, "elements", "element_id", "part_num", "color_id") if key.isdigit()))
             for table, name, column in (("figs", "inventory_minifigs", "fig_num"), ("subsets", "inventory_sets", "set_num")):
                 db.executemany("INSERT INTO %s VALUES(?,?,?)" % table, (
                     (int(key), num, int(quantity))
@@ -193,10 +215,12 @@ class Pieces:
                 names.update(tuple(r) for r in db.execute(
                     "SELECT num,name FROM parts WHERE num IN (%s)" % ",".join("?" * len(block)), block))
             colors = {r["id"]: r for r in db.execute("SELECT * FROM colors")}
+            known = db.execute("PRAGMA user_version").fetchone()[0] >= 2
             parts = []
             for part, color, quantity, spare, img in rows:
                 tone = colors.get(color)
-                parts.append({"num": part, "name": names.get(part, part), "quantity": quantity, "spare": bool(spare), "img": img,
+                element = known and db.execute("SELECT id FROM elements WHERE part=? AND color=?", (part, color)).fetchone()
+                parts.append({"shop": shop_code(part, names.get(part, ""), element and element["id"], img), "num": part, "name": names.get(part, part), "quantity": quantity, "spare": bool(spare), "img": img,
                               "color": tone["name"] if tone else "", "rgb": tone["rgb"] if tone else ""})
             figs = [dict(r) for r in db.execute(
                 "SELECT f.num,f.quantity,m.name,m.parts,m.img FROM figs f JOIN minifigs m ON m.num=f.num WHERE f.inventory=?", (entry["id"],))]

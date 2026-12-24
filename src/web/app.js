@@ -289,6 +289,8 @@ async function viewInventory(id) {
 /* ---------- pièces d'un set ---------- */
 const partPhoto = (path) => photo(path && "https://cdn.rebrickable.com/media/" + path, "part-image?" + params({ path }));
 const plainText = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const shop = (code) => "https://www.bricklink.com/v2/search.page?q=" + encodeURIComponent(code);
+const away = { target: "_blank", rel: "noopener noreferrer" };
 const sum = (list) => list.reduce((n, p) => n + p.quantity, 0);
 async function viewParts(id, num) {
   const r = await api("GET", "parts?" + params({ num }));
@@ -306,7 +308,9 @@ async function viewParts(id, num) {
   }
   const tile = (p) => h("div", { class: "part" }, partPhoto(p.img), h("div", { class: "txt" }, h("b", { class: "num" }, `×${nf.format(p.quantity)}`),
     p.color ? h("span", { class: "tone small" }, h("i", { style: { background: "#" + p.rgb } }), p.color) : null,
-    h("span", { class: "small" }, p.name), h("span", { class: "small muted num" }, p.num)));
+    h("span", { class: "small" }, p.name),
+    h("a", { class: "small muted num", href: shop(p.num), title: "Chercher ce numéro sur BrickLink", ...away }, p.num),
+    h("a", { class: "small buy", href: shop(p.shop), "aria-label": `Acheter sur BrickLink : ${p.name}, ${p.color}`, ...away }, "Acheter sur BrickLink")));
   const inner = (x, hash, below) => h("a", { class: "part", href: hash }, x.img == null ? null : partPhoto(x.img),
     h("div", { class: "txt" }, h("b", { class: "num" }, `×${nf.format(x.quantity)}`), h("span", { class: "small" }, x.name), h("span", { class: "small muted num" }, below)));
   const block = (name, count, tiles) => (tiles.length ? [h("h2", {}, name, " ", h("span", { class: "muted num" }, nf.format(count))), h("div", { class: "grid parts" }, tiles)] : []);

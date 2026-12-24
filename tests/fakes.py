@@ -23,6 +23,7 @@ PIECES = {
     "minifigs": "fig_num,name,num_parts,img_url\nfig-000001,Han Solo,4," + IMG + "sets/fig-000001/1.jpg\n",
     "inventory_minifigs": "inventory_id,fig_num,quantity\n1,fig-000001,9\n2,fig-000001,1\n",
     "inventory_sets": "inventory_id,set_num,quantity\n4,75185-1,2\n",
+    "elements": "element_id,part_num,color_id,design_id\n300121,3001,4,\n4100000,3001,4,\n300126,3001,0,\n",
     "inventory_parts": "inventory_id,part_num,color_id,quantity,is_spare,img_url\n1,3001,0,99,False,\n"
                        "2,3001,0,7,False," + IMG + "parts/elements/300126.jpg\n2,3001,4,3,False,\n2,3001,4,1,True,\n"
                        "2,9999,77,1,False,https://ailleurs.example/x.jpg\n3,3626,4,4,False,\n",

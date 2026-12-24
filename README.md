@@ -46,6 +46,8 @@ Dans **Inventaire**, clique sur **Ajouter un set**, tape le numéro (par exemple
 
 **Pièces**, sur la carte d'un set ou dans sa fiche, montre toutes ses pièces : photo, couleur, quantité et numéro. Les figurines sont en haut : touche-en une pour voir ses propres pièces. Les pièces de rechange sont à part, en bas, et ne comptent pas dans le total du set.
 
+**Acheter sur BrickLink**, sous une pièce, cherche cette pièce dans cette couleur sur BrickLink, avec son numéro d'élément LEGO. Si BrickLink ne trouve rien, touche le numéro de la pièce, juste au-dessus : il montre la pièce dans toutes ses couleurs. BrickLink est une place de marché indépendante, le compte et la commande se font là-bas.
+
 La recherche accepte un nom en anglais, un numéro de pièce ou une couleur. Certains sets n'ont pas de liste, surtout les produits dérivés.
 
 Les listes se copient sur le NAS au premier démarrage, en une minute ou deux, puis chaque semaine. Elles occupent environ 30 Mo.

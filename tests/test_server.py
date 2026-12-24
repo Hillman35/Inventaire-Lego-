@@ -111,6 +111,17 @@ class AppTest(unittest.TestCase):
         self.assertEqual([(p["num"], p["name"], p["color"], p["quantity"], p["spare"], p["img"]) for p in found["parts"]], [
             ("3001", "Brick 2 x 4", "Noir", 7, False, "parts/elements/300126.jpg"), ("3001", "Brick 2 x 4", "Rouge", 3, False, ""),
             ("3001", "Brick 2 x 4", "Rouge", 1, True, ""), ("9999", "9999", "Very Rare", 1, False, "")])
+        # BrickLink : l'élément de la photo, sinon le plus récent de la couleur, sinon le numéro de pièce.
+        self.assertEqual([p["shop"] for p in found["parts"]], ["300126", "4100000", "4100000", "9999"])
+        self.assertEqual(server.pieces.shop_code("10115312", "Sticker Sheet for Set 77246-1", 6581079, ""), "77246stk01")
+        self.assertFalse(pieces.outdated())
+        with sqlite3.connect(pieces.path) as db:        # base copiée par la version 1.3
+            db.execute("DROP TABLE elements")
+            db.execute("PRAGMA user_version=0")
+        db.close()
+        self.assertTrue(pieces.outdated())
+        self.assertEqual([p["shop"] for p in self.call("GET", "api/parts?num=75192-1")["parts"]], ["300126", "3001", "3001", "9999"])
+        pieces.refresh()
         self.assertEqual([(f["num"], f["name"], f["quantity"], f["parts"]) for f in found["figs"]], [("fig-000001", "Han Solo", 1, 4)])
         fig = self.call("GET", "api/parts?num=fig-000001")
         self.assertEqual((fig["name"], fig["parts"][0]["name"]), ("Han Solo", "Head"))
