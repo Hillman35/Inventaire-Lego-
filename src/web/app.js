@@ -174,11 +174,12 @@ function profileChips(current, pick, allLabel) {
   draw(current);
   return bar;
 }
+/** Thèmes présents dans l'inventaire. */
 async function themeSelect(current, pick) {
-  const { themes } = await api("GET", "themes");
+  const themes = (await api("GET", "themes")).themes.filter((t) => t.owned);
   return h("select", { "aria-label": "Thème", onchange: (e) => pick(e.target.value) },
     h("option", { value: "" }, "Tous les thèmes"),
-    themes.map((t) => h("option", { value: t.id, selected: String(t.id) === current }, `${t.name} (${t.total})`)));
+    themes.map((t) => h("option", { value: t.id, selected: String(t.id) === current }, `${t.name} (${t.owned})`)));
 }
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 const savedProfile = () => (profileOf(Number(memo.get("profile"))) ? memo.get("profile") : "");
@@ -272,12 +273,12 @@ async function viewInventory(id) {
       const filtered = f.q || f.theme;
       list.replaceChildren(sets.length ? h("div", { class: "grid" }, sets.map((s) => setCard(s, load, true)))
         : h("div", { class: "panel empty" }, h("h2", {}, filtered ? "Aucun set ne correspond à ce filtre" : "Aucun set ici pour l'instant"),
-          filtered ? null : h("a", { class: "btn", href: "#/scanner" }, "Scanner une première boîte"), filtered ? null : h("button", { class: "btn plain", onclick: addSheet }, "Taper un numéro")));
+          filtered ? null : h("a", { class: "btn", href: "#/scanner" }, "Scanner une première boîte"), filtered ? null : h("a", { class: "btn plain", href: "#/sets" }, "Parcourir les sets LEGO")));
     });
   }
   const themes = await themeSelect("", (v) => { f.theme = v; load(); });
   if (id !== view) return;
-  main.replaceChildren(...[h("div", { class: "head" }, h("h1", {}, "Mon inventaire"), h("button", { class: "btn", onclick: addSheet }, "Ajouter un set")), catalogNotice(),
+  main.replaceChildren(...[h("div", { class: "head" }, h("h1", {}, "Mes sets LEGO"), h("button", { class: "btn", onclick: addSheet }, "Ajouter un set")), catalogNotice(),
     profileChips(f.profile, (p) => { f.profile = p; memo.set("profile", p); load(); }, "Tout le monde"), stats,
     h("div", { class: "row" }, h("input", { class: "grow", type: "search", placeholder: "Nom ou numéro", "aria-label": "Chercher dans l'inventaire", oninput: debounce((e) => { f.q = e.target.value.trim(); load(); }, 250) }),
       themes, h("select", { "aria-label": "Tri", onchange: (e) => { f.sort = e.target.value; memo.set("sort", f.sort); load(); } },
@@ -339,35 +340,87 @@ async function viewParts(id, num) {
   draw();
 }
 
-/* ---------- catalogue ---------- */
-async function viewCatalog(id) {
-  const f = { profile: savedProfile(), q: "", theme: "", owned: "", page: 0 };
-  const grid = h("div", { class: "grid" }), info = h("div", { class: "stack" });
+/* ---------- sets LEGO ---------- */
+const SIDE_THEMES = ["Books", "Bulk Bricks", "Educational and Dacta", "Gear", "LEGO Brand Store", "Other", "Promotional", "Service Packs", "Value Packs"];
+const kept = {};        // filtres de chaque thème, retrouvés en revenant d'une fiche de pièces
+/** Une carte du catalogue se redessine seule après un ajout : la page garde sa place. */
+function catalogCard(set, profile, changed) {
+  const redraw = (fresh) => { const next = catalogCard(fresh, profile, changed); card.replaceWith(next); changed(); return next; };
+  const card = setCard(set, () => attempt(async () => redraw(await api("GET", "set?" + params({ num: set.set_num })))));
+  const foot = h("div", { class: "foot" });
+  const add = async (p) => {
+    for (const b of foot.children) b.disabled = true;
+    const had = set.owners.some((o) => o.profile_id === p.id);
+    const fresh = await attempt(() => api("PUT", "items", { profile_id: p.id, set_num: set.set_num, delta: 1 }));
+    if (!fresh) return start();
+    toast(had ? `Un exemplaire de plus chez ${p.name}` : `${set.name} ajouté chez ${p.name}`);
+    await attempt(refresh);
+    redraw(fresh).querySelector(".foot button").focus({ preventScroll: true });
+  };
+  const only = profile || (app.profiles.length === 1 ? app.profiles[0] : null);
+  const start = () => foot.replaceChildren(h("button", { type: "button", class: "btn", "aria-label": `Ajouter ${set.name}${only ? " chez " + only.name : ""}`, onclick: () => (only ? add(only) : choose()) }, only ? `Ajouter chez ${only.name}` : "Ajouter"));
+  const choose = () => {
+    foot.replaceChildren(...app.profiles.map((p) => brick(p.name, p.color, { "aria-label": `Ajouter chez ${p.name}`, onclick: () => add(p) })),
+      h("button", { type: "button", class: "btn plain", onclick: start }, "Annuler"));
+    foot.firstChild.focus();
+  };
+  start();
+  card.append(foot);
+  return card;
+}
+function themeTiles(themes) {
+  const year = new Date().getFullYear();
+  const tile = (t) => h("a", { class: "card theme", href: "#/sets/" + t.id }, picture(t), h("span", { class: "txt" }, h("span", { class: "name" }, t.name),
+    h("span", { class: "small muted num" }, plural(t.total, "set", "sets") + (t.owned ? `, ${plural(t.owned, "possédé", "possédés")}` : ""))));
+  const block = (title, list) => (list.length ? [h("h2", {}, title), h("div", { class: "grid" }, list.map(tile))] : []);
+  const side = themes.filter((t) => SIDE_THEMES.includes(t.name)), real = themes.filter((t) => !SIDE_THEMES.includes(t.name));
+  const big = (a, b) => b.total - a.total;
+  return [...block("Thèmes actuels", real.filter((t) => t.last >= year).sort(big)), ...block("Anciens thèmes", real.filter((t) => t.last < year).sort(big)),
+    ...block("Produits dérivés, livres et divers", side.sort(big))];
+}
+async function viewCatalog(id, place) {
+  const { themes } = await api("GET", "themes");
+  if (id !== view) return;
+  const theme = themes.find((t) => String(t.id) === place), home = !theme && place !== "tous";
+  const f = Object.assign({ q: "", year: "", owned: "", sort: "" }, home ? null : kept[place], { profile: savedProfile(), theme: theme ? place : "", page: 0 });
+  if (!home) kept[place] = f;
+  const list = h("div", { class: "stack" }), grid = h("div", { class: "grid" }), info = h("div", { class: "stack" });
   const more = h("button", { class: "btn plain", hidden: true, onclick: () => { f.page++; load(true); } }, "Afficher la suite");
   let latest = 0;
+  const drawInfo = (r) => {
+    const share = r.total ? r.owned / r.total * 100 : 0;
+    info.replaceChildren(h("p", {}, h("strong", {}, nf.format(r.owned)), ` ${r.owned > 1 ? "possédés" : "possédé"} sur ${plural(r.total, "set", "sets")}`),
+      h("div", { class: "bar", "aria-hidden": "true" }, h("i", { style: { width: `${r.owned ? Math.max(share, 1) : 0}%` } })));
+  };
+  const recount = () => attempt(async () => {
+    const turn = latest, r = await api("GET", "catalog?" + params({ ...f, page: 0 }));
+    if (id === view && turn === latest) drawInfo(r);
+  });
   async function load(append) {
     if (!append) f.page = 0;
     const turn = ++latest;
+    if (home && !f.q) return list.replaceChildren(...themeTiles(themes));
     await attempt(async () => {
       const r = await api("GET", "catalog?" + params(f));
       if (id !== view || turn !== latest) return;
-      const cards = r.sets.map((s) => setCard(s, () => load()));
+      const cards = r.sets.map((s) => catalogCard(s, profileOf(Number(f.profile)), recount));
       if (append) grid.append(...cards); else grid.replaceChildren(...cards);
       more.hidden = !r.more;
-      const share = r.total ? r.owned / r.total * 100 : 0;
-      info.replaceChildren(h("p", {}, h("strong", {}, nf.format(r.owned)), ` ${r.owned > 1 ? "possédés" : "possédé"} sur ${plural(r.total, "set", "sets")}`),
-        h("div", { class: "bar", "aria-hidden": "true" }, h("i", { style: { width: `${r.owned ? Math.max(share, 1) : 0}%` } })));
-      if (!r.total && f.q) info.append(h("div", { class: "panel" }, customForm(f.q)));
+      drawInfo(r);
+      if (!r.total) info.replaceChildren(h("div", { class: "panel empty" }, h("h2", {}, "Aucun set ne correspond")), ...(f.q ? [h("div", { class: "panel" }, customForm(f.q))] : []));
+      if (!list.contains(grid)) list.replaceChildren(info, grid, more);
     });
   }
-  const themes = await themeSelect("", (v) => { f.theme = v; load(); });
-  if (id !== view) return;
-  main.replaceChildren(...[h("h1", {}, "Tous les sets LEGO"), catalogNotice(),
-    profileChips(f.profile, (p) => { f.profile = p; memo.set("profile", p); load(); }, "Tout le monde"),
-    h("div", { class: "row" }, h("input", { class: "grow", type: "search", placeholder: "Numéro, ou nom en anglais", "aria-label": "Chercher dans le catalogue", oninput: debounce((e) => { f.q = e.target.value.trim(); load(); }, 250) }),
-      themes, h("select", { "aria-label": "Possession", onchange: (e) => { f.owned = e.target.value; load(); } },
-        [["", "Possédés ou non"], ["yes", "Possédés"], ["no", "Manquants"]].map(([k, v]) => h("option", { value: k }, v)))),
-    info, grid, more].filter(Boolean));
+  const pick = (label, key, options) => h("select", { "aria-label": label, onchange: (e) => { f[key] = e.target.value; load(); } }, options.map(([k, v]) => h("option", { value: k, selected: k === f[key] }, v)));
+  const years = theme && theme.last ? Array.from({ length: theme.last - theme.first + 1 }, (_, i) => String(theme.last - i)) : [];
+  main.replaceChildren(...[
+    home ? null : h("div", {}, h("a", { class: "btn plain", href: "#/sets" }, "Tous les thèmes")),
+    h("div", { class: "head" }, h("h1", {}, theme ? theme.name : home ? "Sets LEGO" : "Tous les sets"), home ? h("a", { class: "btn plain", href: "#/sets/tous" }, "Voir tous les sets") : null), catalogNotice(),
+    home ? null : profileChips(f.profile, (p) => { f.profile = p; memo.set("profile", p); load(); }, "Tout le monde"),
+    h("div", { class: "row" }, h("input", { class: "grow", type: "search", value: f.q, placeholder: theme ? `Chercher dans ${theme.name}` : "Numéro, ou nom en anglais", "aria-label": theme ? `Chercher dans ${theme.name}` : "Chercher un set", oninput: debounce((e) => { f.q = e.target.value.trim(); load(); }, 250) }),
+      ...(home ? [] : [years.length > 1 ? pick("Année", "year", [["", "Toutes les années"], ...years.map((y) => [y, y])]) : null,
+        pick("Possession", "owned", [["", "Possédés ou non"], ["yes", "Possédés"], ["no", "Manquants"]]),
+        pick("Tri", "sort", [["", "Plus récents"], ["oldest", "Plus anciens"], ["name", "Nom"], ["number", "Numéro"], ["parts", "Nombre de pièces"]])].filter(Boolean))), list].filter(Boolean));
   await load();
 }
 function customForm(query, scan) {
@@ -772,7 +825,7 @@ function leaveApp() {
   if (stopCamera) { stopCamera(); stopCamera = null; }
   onSheetClose = null;
   if (sheet.open) sheet.close();
-  $("nav").hidden = $("gear").hidden = true;
+  $("nav").hidden = $("scan").hidden = $("gear").hidden = true;
 }
 function showNoSession(reason) {
   leaveApp();
@@ -789,16 +842,17 @@ function showLogin() {
 }
 
 /* ---------- navigation ---------- */
-const VIEWS = { inventaire: viewInventory, scanner: viewScanner, catalogue: viewCatalog, reglages: viewSettings, pieces: viewParts };
+const VIEWS = { inventaire: viewInventory, scanner: viewScanner, sets: viewCatalog, reglages: viewSettings, pieces: viewParts };
 let moved = false;      // une page de l'application précède celle-ci : « Retour » peut y revenir
 function route() {
   const id = ++view;
   readerTest = null;
   if (stopCamera) { stopCamera(); stopCamera = null; }
   let [name, tab] = location.hash.slice(2).split("/");
+  if (name === "catalogue") name = "sets";      // adresse des versions 1.0 à 1.4
   if (!VIEWS[name]) name = "inventaire";
   if (!app.profiles.length && name !== "reglages") { name = "reglages"; history.replaceState(null, "", "#/reglages"); }
-  for (const a of [...$("nav").children, $("gear")]) a.hash === "#/" + name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  for (const a of [...$("nav").children, $("scan"), $("gear")]) a.hash === "#/" + name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   return attempt(() => VIEWS[name](id, tab));
 }
 addEventListener("hashchange", () => { moved = true; if (sheet.open) { onSheetClose = null; sheet.close(); } scrollTo(0, 0); route(); });
@@ -807,7 +861,7 @@ async function start() {
     if (!main.childElementCount) main.replaceChildren(h("div", { class: "panel empty" }, h("p", {}, e.message), h("button", { class: "btn", onclick: start }, "Réessayer")));
     return;
   }
-  $("nav").hidden = $("gear").hidden = false;
+  $("nav").hidden = $("scan").hidden = $("gear").hidden = false;
   main.replaceChildren();
   route();
 }

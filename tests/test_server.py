@@ -99,6 +99,12 @@ class AppTest(unittest.TestCase):
         self.assertEqual([s["set_num"] for s in missing], ["75185-1"])
         self.assertEqual(self.call("GET", "api/catalog?q=falcon+mill&owned=yes&profile=%d" % lea)["sets"][0]["set_num"], "75192-1")
         self.assertEqual(self.call("GET", "api/catalog?q=%25")["total"], 0)
+        self.assertEqual([s["set_num"] for s in self.call("GET", "api/catalog?year=2018&sort=parts")["sets"]], ["71043-1", "42083-1"])
+        self.assertEqual(self.call("GET", "api/catalog?sort=oldest")["sets"][0]["set_num"], "2017-1")
+        themes = {t["id"]: t for t in self.call("GET", "api/themes")["themes"]}
+        self.assertEqual({k: themes[158][k] for k in ("total", "owned", "first", "last", "set_num")},
+                         {"total": 2, "owned": 1, "first": 2017, "last": 2017, "set_num": "75192-1"})
+        self.assertEqual(themes[1]["owned"], 0)
         self.assertEqual(self.call("GET", "api/catalog?q=2017")["sets"][0]["set_num"], "2017-1")
 
     def test_parts(self):

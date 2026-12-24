@@ -4,7 +4,7 @@ Application web installée sur le NAS (paquet SPK) pour savoir quels sets LEGO p
 
 - Un profil par personne, avec son inventaire : quantité, état, note.
 - Ajout par scan : lecteur USB ou Bluetooth, caméra du téléphone, photo du code, ou numéro du set.
-- Catalogue de tous les sets avec « possédés » et « manquants », par thème et par personne.
+- Tous les sets LEGO classés par thème, avec ajout direct, « possédés » et « manquants ».
 - Pièces de chaque set, avec photo, couleur et quantité, et notice PDF.
 - Export et import CSV, code d'accès facultatif.
 
@@ -36,7 +36,13 @@ Cette adresse est sécurisée : la caméra du téléphone y fonctionne sans aver
 
 ## Ajouter à la main
 
-Dans **Inventaire**, clique sur **Ajouter un set**, tape le numéro (par exemple 75192), puis choisis à qui il est. Les noms du catalogue sont en anglais.
+Dans **Mes sets LEGO**, clique sur **Ajouter un set**, tape le numéro (par exemple 75192), puis choisis à qui il est. Les noms du catalogue sont en anglais.
+
+## Parcourir les sets par thème
+
+**Sets LEGO** montre tous les thèmes, avec le nombre de sets et ceux que vous possédez. Ouvre un thème, puis touche **Ajouter** sous un set et choisis un nom. Si un nom est déjà choisi en haut de la page, le set va directement chez cette personne.
+
+Dans un thème, tu peux chercher, choisir une année, trier, ou ne voir que les sets possédés ou manquants.
 
 ## Télécharger une notice
 

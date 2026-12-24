@@ -36,8 +36,8 @@ import pieces
 import sources
 import update
 
-VERSION = "1.4.0"
-BUILD = "0005"      # augmente à chaque paquet publié
+VERSION = "1.5.0"
+BUILD = "0006"      # augmente à chaque paquet publié
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
 
@@ -376,6 +376,7 @@ SORTS = {
     "recent": "added DESC, s.set_num",
     "number": "CAST(s.set_num AS INTEGER), s.set_num",
     "year": "s.year DESC, CAST(s.set_num AS INTEGER)",
+    "oldest": "s.year IS NULL, s.year, CAST(s.set_num AS INTEGER)",
     "parts": "s.num_parts DESC, s.set_num",
     "name": "s.name COLLATE NOCASE, s.set_num",
 }
@@ -638,6 +639,9 @@ class Api:
         if query.get("theme"):
             where.append("s.root_theme_id=?")
             args.append(as_int(query["theme"], "Thème", 0, 2 ** 31))
+        if query.get("year"):
+            where.append("s.year=?")
+            args.append(as_int(query["year"], "Année", 1900, 2200))
         owned = "EXISTS(SELECT 1 FROM items i WHERE i.set_num=s.set_num%s)"
         owned_args = []
         if query.get("profile"):
@@ -652,7 +656,7 @@ class Api:
                 where.append(owned if query["owned"] == "yes" else "NOT " + owned)
                 args += owned_args
             page = as_int(query.get("page", 0), "Page", 0, 100000)
-            order = SORTS["year"]
+            order = SORTS[query["sort"] if query.get("sort") in ("oldest", "number", "name", "parts") else "year"]
             exact = query.get("q", "").strip()
             if exact:
                 order = "s.set_num<>? , " + order
@@ -664,9 +668,19 @@ class Api:
 
     def themes(self):
         with self.store.connect() as db:
-            return {"themes": [dict(r) for r in db.execute(
-                "SELECT t.id,t.name,COUNT(*) AS total FROM sets s JOIN themes t ON t.id=s.root_theme_id "
-                "GROUP BY t.id ORDER BY t.name COLLATE NOCASE")]}
+            found = [dict(r) for r in db.execute(
+                "SELECT t.id,t.name,COUNT(*) AS total,MIN(s.year) AS first,MAX(s.year) AS last,"
+                "SUM(EXISTS(SELECT 1 FROM items i WHERE i.set_num=s.set_num)) AS owned "
+                "FROM sets s JOIN themes t ON t.id=s.root_theme_id GROUP BY t.id ORDER BY t.name COLLATE NOCASE")]
+            # Le thème est illustré par son plus gros set récent : avec MAX, SQLite donne les colonnes de cette ligne.
+            faces = {r["root_theme_id"]: r for r in db.execute(
+                "SELECT s.root_theme_id,s.set_num,s.img_url,MAX(s.num_parts) FROM sets s JOIN (SELECT root_theme_id AS root,"
+                "MAX(year) AS last FROM sets WHERE img_url<>'' GROUP BY root_theme_id) r ON r.root=s.root_theme_id "
+                "WHERE s.img_url<>'' AND s.year>=r.last-2 GROUP BY s.root_theme_id")}
+            for theme in found:
+                face = faces.get(theme["id"])
+                theme.update(set_num=face["set_num"] if face else "", img_url=face["img_url"] if face else "")
+            return {"themes": found}
 
     def add_custom(self, body):
         num = as_text(body.get("set_num"), "Numéro", 20, True)
